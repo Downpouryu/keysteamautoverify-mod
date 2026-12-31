@@ -1,5 +1,7 @@
 # KeySteam 验证码助手 · KeySteam Auto Verify
 
+> **来源声明：** 本项目基于 Linuxoid-cn/KeySteamAutoVerify（MIT）二次开发，原版权归原作者所有。
+
 > 一个帮 KeySteam 自动完成开屏验证码流程的小工具。
 > 读二维码 → 解跳板页工作量证明 → 进夸克网盘取码 → 自动填表提交。
 >

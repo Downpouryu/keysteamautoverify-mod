@@ -2,6 +2,16 @@
 cookies.json
 config.json
 *.local.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+credentials.json
+token.json
 
 # Python
 __pycache__/
@@ -16,6 +26,7 @@ build_dir/
 dist/
 dist_dir/
 *.spec
+*.exe
 comtypes_cache/
 
 # 运行期
