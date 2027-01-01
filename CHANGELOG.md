@@ -5,7 +5,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [未发布] - 2027-01-01
+## [v1.0.4] - 2027-01-01
 
 更新 GUI 便携版的外观与运行体验；自动化流程、验证码格式和配置格式不变。
 
@@ -31,7 +31,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `10c342451a2432cd458777612edc0abf143e9c874856a4285b40c12d2583b1f6`；PE 子系统为 Windows GUI，含 9 个图标资源。
 - 成品测试实例运行后，从窗口类取到的图标与新图标一致；`pythonw` 无控制台宿主真实调用
   PowerShell 与 `tasklist` 时，未出现新的可见控制台窗口。未重新做真实 KeySteam 取码端到端测试。
-- 本次仅本地构建，没有推送新提交或替换 GitHub 上已发布的 v1.0.0 附件。
+- 已推送至 `Downpouryu/keysteamautoverify-mod` 并发布 GitHub Release `v1.0.4`；旧 `v1.0.0` 保留为历史版本。
 
 ---
 

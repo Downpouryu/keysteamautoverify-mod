@@ -16,8 +16,8 @@
 | 许可证 | MIT |
 | 语言 / 运行时 | Python 3.12，Windows x64（依赖 Win32 / UIA / PrintWindow） |
 | 打包 | PyInstaller **onedir**，产物 `dist\KeySteamAutoVerify\` |
-| 当前版本 | **v1.1.1**（新增风控自动恢复与错误摘要；功能行为与 v1.0.3 一致） |
-| 发布产物 | Release `v1.0.3`：`KeySteamAutoVerify-v1.0.3-win-x64.zip`（约 80 MB，含 SHA256） |
+| 当前版本 | **v1.0.4（GUI fork）**：原创图标、静默子进程；基于上游 v1.1.1 行为 |
+| 发布产物 | [Release v1.0.4](https://github.com/Downpouryu/keysteamautoverify-mod/releases/tag/v1.0.4)：`KeySteamAutoVerify.exe` 单文件便携版（87,432,766 字节，SHA-256 见更新日志） |
 | 代码基线 | 见 `git log -1`（v1.1.0 记忆系统提交后以该提交为准） |
 | 目标用户 | 自己 + 少量 Windows 用户；单机、单账号、无需服务端 |
 
@@ -63,7 +63,7 @@ KeySteam 开机弹「KeySteam 验证」窗口，人工流程是：
 
 ## 7. 当前进度（2026-12-11）
 
-**状态：可用（v1.0.3 已发布，主流程端到端跑通并实测）**
+**状态：GUI fork v1.0.4 已发布（图标与静默子进程更新）；主流程沿用上游 v1.1.1 / v1.0.3 已验证行为**
 
 已完成并验证：
 
@@ -79,9 +79,9 @@ KeySteam 开机弹「KeySteam 验证」窗口，人工流程是：
 - [x] **风控自动恢复**：挑战页单独成类，命中后刷新浏览器登录态并重试一次；
       错误只报 `code/message`；登录态按域净化（去掉 Bing 等无关 cookie）；
       登录后补抓 `acw_sc__v2`/`__puus`/`tfstk`（`tests/test_quark_resilience.py` 7 项）
-- [x] **原创图标与静默子进程（2027-01-01）**：多尺寸 ICO 同时用于 exe、标题栏和任务栏；
-      `src/winproc.py` 为所有显式子进程附加 `CREATE_NO_WINDOW`，`--windowed` 成品运行不再闪命令行窗口；
-      回归共 38 项通过。仅本地重建，尚未发布新版本。
+- [x] **原创图标与静默子进程（v1.0.4，2027-01-01）**：多尺寸 ICO 同时用于 exe、标题栏和任务栏；
+       `src/winproc.py` 为所有显式子进程附加 `CREATE_NO_WINDOW`，`--windowed` 成品运行不再闪命令行窗口；
+      回归共 38 项通过；已推送至 `Downpouryu/keysteamautoverify-mod` 并发布 v1.0.4。
 
 正在进行 / 下一步优先级见 `TODO.md`。
 
