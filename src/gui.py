@@ -13,7 +13,8 @@
       只保留最近一次 ``YYYY-MM-DD HH:MM:SS <验证码>``；
     * 提取失败 → 显示「未获取到」，完整调试日志追加到 gui_debug.log。
 
-``src/`` 下原有模块零改动。
+原核心业务逻辑不改；原有模块仅将显式子进程启动统一改走 ``winproc``，
+避免 ``--windowed`` 成品在运行中因内部命令闪出控制台窗口。
 """
 from __future__ import annotations
 
@@ -39,6 +40,9 @@ BUTTON_TEXT = "获取验证码"
 RUNNING_TEXT = "获取中…"
 NO_CODE_TEXT = "未获取到"
 POLL_MS = 80
+ICON_FILE_NAME = "KeySteamAutoVerify.ico"
+# 显式任务栏身份：让 Windows 用本程序的内嵌图标分组，而不是默认的 Python/Tk 图标。
+APP_USER_MODEL_ID = "Downpouryu.KeySteamAutoVerify"
 
 # 原流程 main.py 在取码成功后固定打印：[提取] 验证码 = 123456
 _EXTRACT_LINE = re.compile(r"\[提取\]\s*验证码\s*[=:：＝]\s*(\d{6})(?!\d)")
@@ -51,6 +55,52 @@ def app_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
+
+
+def resource_path(*parts: str) -> Path:
+    """只读资源的路径：打包后取 _MEIPASS，源码运行取项目根目录。"""
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    else:
+        base = Path(__file__).resolve().parent.parent
+    return base.joinpath(*parts)
+
+
+def window_icon_path() -> Path:
+    return resource_path("assets", ICON_FILE_NAME)
+
+
+def configure_windows_app_id(app_id: str = APP_USER_MODEL_ID) -> bool:
+    """在创建任何窗口前设置 AppUserModelID；失败不影响启动。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        func = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        func.argtypes = [ctypes.c_wchar_p]
+        func.restype = ctypes.c_long
+        return func(app_id) == 0
+    except Exception:
+        return False
+
+
+def apply_window_icon(root: tk.Misc, debug=None) -> bool:
+    """把多尺寸 ICO 应用到标题栏与任务栏；资源缺失/失败时保持可运行。"""
+    message = debug if callable(debug) else None
+    if sys.platform != "win32":
+        return False
+    path = window_icon_path()
+    if not path.is_file():
+        if message:
+            message(f"窗口图标缺失：{path}（界面继续启动）")
+        return False
+    try:
+        root.iconbitmap(default=str(path))
+        return True
+    except Exception as exc:
+        if message:
+            message(f"设置窗口图标失败：{type(exc).__name__}: {exc}（界面继续启动）")
+        return False
 
 
 def extract_code_from_log(line: str) -> str | None:
@@ -111,6 +161,9 @@ class VerifyApp:
         self._code_seen = False
         self._current_code = ""
         self._debug_lock = threading.Lock()
+
+        if not apply_window_icon(root, self._debug):
+            self._debug("未应用自定义窗口图标，界面继续启动")
 
         root.title("KeySteam 验证码助手")
         root.geometry("360x180")
@@ -260,6 +313,7 @@ class VerifyApp:
 
 
 def main() -> int:
+    configure_windows_app_id(APP_USER_MODEL_ID)
     root = tk.Tk()
     VerifyApp(root)
     root.mainloop()

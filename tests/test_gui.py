@@ -13,6 +13,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -184,3 +185,84 @@ def test_core_exception_shows_not_found_and_debug_traceback():
                 root.destroy()
             except tk.TclError:
                 pass
+# ---------------------------------------------------------------- 图标与启动
+def test_apply_window_icon_to_real_hidden_root():
+    root = _make_root()
+    if root is None:
+        return
+    try:
+        notes = []
+        assert gui.apply_window_icon(root, notes.append) is True
+        assert not notes, notes
+        assert gui.window_icon_path().is_file()
+    finally:
+        root.destroy()
+
+
+def test_window_icon_failure_or_missing_asset_is_nonfatal():
+    notes = []
+    class BrokenRoot:
+        def iconbitmap(self, **_kwargs):
+            raise tk.TclError("icon rejected-for-test")
+    assert gui.apply_window_icon(BrokenRoot(), notes.append) is False
+    assert any("设置窗口图标失败" in n and "icon rejected-for-test" in n for n in notes), notes
+
+    with tempfile.TemporaryDirectory(prefix="ksav_gui_") as d:
+        missing = Path(d) / "missing.ico"
+        with mock.patch.object(gui, "window_icon_path", return_value=missing):
+            notes.clear()
+            assert gui.apply_window_icon(BrokenRoot(), notes.append) is False
+            assert any("窗口图标缺失" in n for n in notes), notes
+            root = _make_root()
+            if root is None:
+                return
+            try:
+                gui.VerifyApp(root, base_dir=Path(d))
+                debug = (Path(d) / "gui_debug.log").read_text(encoding="utf-8")
+                assert "窗口图标缺失" in debug and "界面继续启动" in debug, debug
+            finally:
+                root.destroy()
+
+
+def test_window_icon_setting_error_does_not_block_verify_app():
+    root = _make_root()
+    if root is None:
+        return
+    with tempfile.TemporaryDirectory(prefix="ksav_gui_") as d:
+        try:
+            with mock.patch.object(root, "iconbitmap", side_effect=tk.TclError("bad-icon-for-test")):
+                app = gui.VerifyApp(root, base_dir=Path(d))
+            assert app.code_var.get() == ""
+            debug = (Path(d) / "gui_debug.log").read_text(encoding="utf-8")
+            assert "设置窗口图标失败" in debug and "未应用自定义窗口图标" in debug, debug
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+
+def test_main_sets_windows_app_id_before_creating_tk():
+    events = []
+    class FakeRoot:
+        def mainloop(self):
+            events.append(("mainloop",))
+    fake_root = FakeRoot()
+    def fake_tk():
+        events.append(("tk",))
+        return fake_root
+    def fake_app_id(app_id):
+        events.append(("appid", app_id))
+        return True
+    def fake_app(root):
+        events.append(("window", root))
+    with mock.patch.object(gui, "configure_windows_app_id", side_effect=fake_app_id), \
+         mock.patch.object(gui.tk, "Tk", side_effect=fake_tk), \
+         mock.patch.object(gui, "VerifyApp", side_effect=fake_app):
+        assert gui.main() == 0
+    assert events == [("appid", gui.APP_USER_MODEL_ID), ("tk",), ("window", fake_root), ("mainloop",)], events
+
+
+def test_windows_app_id_skips_non_windows():
+    with mock.patch.object(gui.sys, "platform", "linux"):
+        assert gui.configure_windows_app_id() is False

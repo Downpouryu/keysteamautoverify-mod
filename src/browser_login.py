@@ -18,7 +18,7 @@ import time
 import webbrowser
 from typing import Optional
 
-from . import browser_cookie
+from . import browser_cookie, winproc
 
 # 判定"已登录"的关键 cookie（夸克登录态里一定会出现）
 LOGIN_KEYS = ("kps", "puus", "p_uid", "b-user-id", "sid")
@@ -58,9 +58,8 @@ def open_login_page(url: str = QUARK_HOME, log=print, browser=None) -> None:
         name, _ud, exe = browser
         if exe and os.path.exists(exe):
             try:
-                import subprocess
                 # 不要 --incognito：要写进持久 profile 才好导出
-                subprocess.Popen([exe, url], close_fds=True)
+                winproc.popen_no_window([exe, url], close_fds=True)
                 log(f"[浏览器] 已用 {name} 打开")
                 return
             except Exception as e:

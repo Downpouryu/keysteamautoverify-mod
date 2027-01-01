@@ -14,10 +14,11 @@ import io
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import zipfile
 from typing import Optional
+
+from . import winproc
 
 # 6 位纯数字（前后不能是数字，避免误截长串）
 _SIX = re.compile(r"(?<!\d)(\d{6})(?!\d)")
@@ -72,8 +73,8 @@ def _unzip_to(data: bytes, workdir: str) -> list[str]:
         arc = os.path.join(workdir, "_archive")
         with open(arc, "wb") as f:
             f.write(data)
-        subprocess.run([sz, "x", "-y", f"-o{workdir}", arc],
-                       capture_output=True, timeout=120)
+        winproc.run_no_window([sz, "x", "-y", f"-o{workdir}", arc],
+                              capture_output=True, timeout=120)
         for name in os.listdir(workdir):
             p = os.path.join(workdir, name)
             if os.path.isfile(p) and name != "_archive":

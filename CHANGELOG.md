@@ -5,6 +5,36 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [未发布] - 2027-01-01
+
+更新 GUI 便携版的外观与运行体验；自动化流程、验证码格式和配置格式不变。
+
+### 新增
+
+- **原创应用图标**：蓝色渐变圆角底板、白色钥匙、青绿色验证对勾；由
+  `tools/make_icon.py` 生成 `assets/KeySteamAutoVerify.ico`（16~256 共 9 档）和 256px PNG 预览。
+  exe 文件、运行中的标题栏与任务栏都使用新图标；资源缺失或设置失败不会阻止界面启动。
+- **统一的隐藏子进程入口** `src/winproc.py`：Windows 上为显式子进程附加 `CREATE_NO_WINDOW`，
+  覆盖 `tasklist` / `taskkill` / PowerShell UIA / 浏览器启动 / VSS / 7-Zip 等调用，
+  解决 `--windowed` 只管主程序、内部命令仍可能闪出黑框的问题。
+
+### 改进
+
+- `build_gui.bat` 继续使用 `--onefile --windowed`，增加 `--icon` 写入 exe 资源、
+  `--add-data` 随包携带窗口图标；自动选择装有 PyInstaller 的解释器（当前构建机为 `py -3.13`）。
+- 主 GUI、KeySteam 自动启动窗口和首次登录浏览器仍正常显示；被隐藏的只是内部的控制台窗口。
+
+### 验证
+
+- `py -3.13 tests/run_all.py`：**38/38 通过**（原 24 项 + 图标/打包/静默回归 14 项）。
+- 新版 `dist\KeySteamAutoVerify.exe`：**87,432,766 字节**，SHA-256
+  `10c342451a2432cd458777612edc0abf143e9c874856a4285b40c12d2583b1f6`；PE 子系统为 Windows GUI，含 9 个图标资源。
+- 成品测试实例运行后，从窗口类取到的图标与新图标一致；`pythonw` 无控制台宿主真实调用
+  PowerShell 与 `tasklist` 时，未出现新的可见控制台窗口。未重新做真实 KeySteam 取码端到端测试。
+- 本次仅本地构建，没有推送新提交或替换 GitHub 上已发布的 v1.0.0 附件。
+
+---
+
 ## [1.1.1] - 2026-12-11
 
 修掉「登录夸克后撞风控 / 再次登录只看到一大串 JSON」的问题。

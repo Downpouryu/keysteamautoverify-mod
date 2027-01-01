@@ -68,6 +68,14 @@
 
 ## 已完成归档
 
+### 未发布 — GUI 图标与静默子进程（2027-01-01）
+
+- [x] 原创蓝色钥匙 + 验证对勾图标，生成 9 档 ICO 与 256px PNG 预览
+- [x] `--icon` 写入 exe 文件图标，`--add-data` + `iconbitmap(default=...)` 应用到窗口/任务栏
+- [x] Windows 显式 AppUserModelID，图标资源缺失/设置失败不阻止启动
+- [x] `winproc.run_no_window/popen_no_window` 覆盖全部显式子进程，PowerShell 保留 breakaway 后备
+- [x] GUI、图标、打包与子进程回归 14 项，总计 38 项；仅本地重建，未改已发布 Release
+
 ### v1.1.1 — 风控与错误可读性（2026-12-11）
 
 - [x] 风控单独成类 `quark.QuarkChallenge`（HTML / `acw_sc__v2` / `captcha` / `安全验证`）

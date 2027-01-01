@@ -7,13 +7,13 @@ import subprocess
 import sys
 import time
 
-from . import ui
+from . import ui, winproc
 
 
 # ------------------------------------------------------------------ 进程管理
 def _iter_keysteam_pids() -> list[int]:
     try:
-        out = subprocess.run(
+        out = winproc.run_no_window(
             ["tasklist", "/FI", "IMAGENAME eq keysteam.exe", "/FO", "CSV"],
             capture_output=True, text=True, timeout=15,
         ).stdout
@@ -50,15 +50,15 @@ def kill_keysteam(log=print) -> None:
                 from . import uia as _u
                 pid = _u._window_pid(hwnd)
                 if pid:
-                    subprocess.run(["taskkill", "/PID", str(pid), "/F"],
-                                   capture_output=True, timeout=15)
+                    winproc.run_no_window(["taskkill", "/PID", str(pid), "/F"],
+                                          capture_output=True, timeout=15)
         except Exception:
             pass
         return
     log(f"[进程] 关闭已运行的 KeySteam: {pids}")
     for pid in pids:
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"],
-                       capture_output=True, timeout=15)
+        winproc.run_no_window(["taskkill", "/PID", str(pid), "/F"],
+                              capture_output=True, timeout=15)
     for _ in range(40):
         if not is_running():
             return
@@ -118,19 +118,19 @@ def launch(exe_path: str, log=print):
     if sys.platform == "win32" and os.name == "nt":
         try:
             log(f"[启动] {exe_path}（经 explorer，避免依赖我们的 _internal）")
-            subprocess.Popen(["explorer.exe", exe_path], close_fds=True,
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+            winproc.popen_no_window(["explorer.exe", exe_path], close_fds=True,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
             return True
         except Exception as e:
             log(f"[启动] explorer 方式失败，改用直接执行: {e}")
 
     log(f"[启动] {exe_path}")
-    return subprocess.Popen([exe_path],
-                            cwd=os.path.dirname(exe_path) or None,
-                            env=_clean_env(),
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+    return winproc.popen_no_window([exe_path],
+                                   cwd=os.path.dirname(exe_path) or None,
+                                   env=_clean_env(),
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
 
 
 # ------------------------------------------------------------ 没开就自动开

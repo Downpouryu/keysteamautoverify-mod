@@ -23,6 +23,8 @@ import tempfile
 import time
 import urllib.request
 
+from . import winproc
+
 # 判定"已登录"的关键 cookie
 # 注意：夸克实际用的是**双下划线**前缀（__kps / __puus / __uid），
 # 不带下划线的 kps/puus 在登录后并不存在 —— 这点是实测出来的。
@@ -346,8 +348,8 @@ def login_and_capture(cookies_path: str,
         ]
         log(f"[浏览器] 用 {name} 打开独立窗口（不影响你日常浏览）")
         try:
-            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
+            proc = winproc.popen_no_window(args, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL)
             browser_name = name
             break
         except Exception as e:
@@ -419,8 +421,8 @@ def login_and_capture(cookies_path: str,
                 pass
             time.sleep(1)
             try:
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                               capture_output=True, timeout=10)
+                winproc.run_no_window(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                      capture_output=True, timeout=10)
             except Exception:
                 pass
 

@@ -265,3 +265,27 @@
   - 风控若要求人工滑块，程序只能等待/提示，超时后回退手动下载模式（`open_browser_on_fail`）。
 - **验证**：`tests/test_quark_resilience.py`（7 项）+ 真实环境
   `refresh_session` 后 27 个夸克域 cookie（含 `__puus`/`tfstk`），`list_dir` 12 项，`--clean-drive` 正常。
+
+---
+
+## ADR-015 窗口化 GUI + 子进程隐藏 + 资源级图标
+
+- **日期**：2027-01-01
+- **状态**：采纳
+- **背景**：
+  1. 原 CLI 打包不是给双击 GUI 用的；fork 的便携入口虽已用 PyInstaller `--onefile --windowed`，但这只保证主 exe 没有控制台。内部 `tasklist`、`taskkill`、PowerShell UIA、VSS、7-Zip 等控制台子进程仍可能各自闪出黑框，尤其是打包环境实际依赖的 `uia_ps` 后端。
+  2. Tk 默认显示羽毛图标，且任务栏可能按 Python 宿主或通用分组显示；仅替换 exe 文件图标并不能保证运行中的标题栏/任务栏也换图标。
+  3. 构建时 `--specpath build\gui`，相对 `--add-data` 源路径会按 spec 所在目录解析；最初写相对路径 `assets\...` 直接导致找不到文件。
+- **决策**：
+  1. 新增 `src/winproc.py`：`run_no_window()` / `popen_no_window()` 是 `src` 中唯一允许显式启动子进程的入口。Windows 上把 `CREATE_NO_WINDOW` 与调用方已有 `creationflags` 按位或；其余参数、超时、返回对象和异常不变。`uia_ps` 仍先尝试 `CREATE_BREAKAWAY_FROM_JOB`，失败再普通启动，两次都叠隐藏标志。
+  2. 不全局 monkeypatch `subprocess`，也不改变命令行参数或重试逻辑；逐个调用点显式迁移，并用 AST 测试禁止以后直接使用 `subprocess.run/Popen/...`。
+  3. 不隐藏正常 GUI：`CREATE_NO_WINDOW` 对 GUI 子系统程序无效，浏览器登录窗口、KeySteam 窗口仍可见；保留 `explorer.exe` 间接启动（ADR-007）和 `webbrowser.open` 兜底。
+  4. 图标由 `tools/make_icon.py` 确定性生成 9 档 32 位 ICO + 256px RGBA 预览；设计为原创蓝底白钥匙加绿色验证对勾，不使用字体或第三方商标。生成器只是构建工具，运行时不导入 Pillow。
+  5. 构建脚本用 `%~dp0assets\...` 绝对路径传给 `--icon` 与 `--add-data`；运行时 `gui.resource_path()` 在冻结状态只从 `sys._MEIPASS/assets` 读图标，日志/配置仍写 exe 同目录。创建 Tk 前设置 `Downpouryu.KeySteamAutoVerify` AppUserModelID，随后 `iconbitmap(default=...)`；资源缺失或设置失败只记调试日志。
+  6. `build_gui.bat` 优先用可导入 PyInstaller 的 `python`，否则回退 `py -3.13`，并允许 `KSAV_PYTHON` 覆盖；不修改旧 CLI 的 `build.bat`。
+- **理由**：内建 `CREATE_NO_WINDOW` 在创建进程时就不分配控制台，比先显示再 `SW_HIDE` 更干净；集中封装能防止以后新增调用点重新引入闪窗。显式图标同时覆盖 Shell 文件、窗口类和任务栏三种展示面。
+- **后果**：
+  - 后续新增任何子进程调用必须走 `winproc`；新模块若直接调用会被 `test_no_direct_process_launch_outside_winproc` 拦截。
+  - 用户把旧 exe 固定到任务栏/快捷方式时，Windows 可能缓存旧图标，需要取消固定、重新固定或重建快捷方式；运行中的新窗口不受该缓存影响。
+  - 现有 `--windowed` 不表示“没有任何窗口”：主 GUI、自动启动的 KeySteam、首次登录浏览器仍会显示；未做代码签名，SmartScreen 提示仍可能出现。
+- **验证**：`tests/test_winproc.py` 覆盖标志合并、参数透传、PowerShell 后备顺序与 AST 守卫；`tests/test_packaging.py` 校验 9 档 ICO、PNG 透明圆角、资源路径和构建参数；`tests/test_gui.py` 覆盖图标失败非致命和 AppID 创建顺序。新版 PE 子系统=2、资源含 9 个 RT_ICON/1 组图标；成品窗口类可渲染出新图标。`pythonw` 宿主真实调用 PowerShell 与 `tasklist`，未出现可见控制台窗口。打包后按钮点击未完成自动实测（桌面授权超时），该调用路径由同一 GUI 代码的 Tk 离线测试覆盖。

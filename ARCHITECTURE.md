@@ -40,6 +40,7 @@
 | **应用层** | `app.py` / `locate.py` | 进程与窗口生命周期、填码提交 | → ui / win32 |
 | **领域层** | `qr.py` `resolver.py` `quark.py` `code_extract.py` | 二维码、PoW、网盘、解包（纯逻辑，可离线测试） | → 标准库 + requests/cv2 |
 | **适配层** | `ui.py` `uia.py` `uia_ps.py` `screencap.py` | Win32/UIA 的具体实现，可切换后端 | → comtypes / PowerShell |
+| **基础适配** | `winproc.py` | 统一创建不弹控制台的子进程，合并 `CREATE_NO_WINDOW` | → 标准库 subprocess |
 | **登录层** | `browser_login_cdp.py`（现用）/ `browser_cookie.py` + `browser_login.py`（旧） | 取夸克 cookie | → 注册表 / CDP / sqlite |
 | **表现层** | `console_ui.py` | 颜色、步骤、倒计时 | 无 |
 
@@ -64,6 +65,8 @@ KeySteam、没有桌面的环境下被 `tests/` 直接驱动。
 | `code_extract.py` | `extract_codes()` `pick_code()` | zip/rar/7z（7-Zip 兜底）+ 正则 + 可选 OCR |
 | `browser_login_cdp.py` | `login_and_capture()` `default_browser()` `_candidates()` | 独立 profile + CDP，`preferred="auto"` |
 | `config.py` | `load/save/resolve` | `resolve()` 展开 `%VAR%` 与 `~` |
+| `winproc.py` | `run_no_window()` `popen_no_window()` | 所有显式子进程的唯一入口；仅合并创建标志，不吞超时/错误；`uia_ps` 保留 breakaway 后备 |
+| `gui.py` | `VerifyApp` `apply_window_icon()` `configure_windows_app_id()` | 极简 GUI；从项目根或 `_MEIPASS/assets` 读 ICO，设置窗口图标与 AppUserModelID |
 
 ## 4. 配置项（`config.json`，首次运行自动生成）
 
@@ -192,6 +195,9 @@ dist\KeySteamAutoVerify\
 - 运行时的 `config.json` / `cookies.json` 落在 **exe 同目录**（`main._base_dir()`）。
 - 打包版 UIA 后端会自动降级到 `uia_ps`（PowerShell + .NET），因为 comtypes 的
   `IUIAutomation` 在冻结环境里常拿不到完整控件树。
+- **Fork 的 GUI 便携版例外**：按 `GUI.md` 使用 `--onefile --windowed`，将
+  `assets/KeySteamAutoVerify.ico` 同时写入 exe 资源和运行时数据；旧 CLI 的 `build.bat` / ADR-009 不变。
+  `--windowed` 只隐藏主程序控制台，内部命令另有 `winproc` 的 `CREATE_NO_WINDOW` 兜底（ADR-015）。
 
 ## 10. 安全与隐私
 
@@ -208,5 +214,6 @@ dist\KeySteamAutoVerify\
 | 路径/探测 | 临时目录 + 纯函数 | `tests/test_locate.py` |
 | 真机联调 | `--probe` / `--qr-only` / `--dry-run`（不产生副作用） | 手动 |
 | 破坏性接口 | `--clean-drive`（先列再删，失败不影响取码） | 手动 |
+| GUI / 图标 / 静默子进程 | 离线 Tk 桩、ICO 结构、创建标志注入、AST 禁止绕过 winproc | `tests/test_gui.py` `test_packaging.py` `test_winproc.py` |
 
 `tests/run_all.py` 不联网、不读真实凭据，可以在任何机器上跑。

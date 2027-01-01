@@ -25,6 +25,8 @@ from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from . import winproc
+
 
 class CookieExportError(RuntimeError):
     pass
@@ -123,9 +125,8 @@ def _copy_shared(src: str, dst: str) -> bool:
 def _copy_vss(src: str, dst: str) -> bool:
     """用 VSS 卷影副本拷贝（浏览器彻底锁死时的兜底）。"""
     try:
-        import subprocess
         # 建一个临时快照
-        r = subprocess.run(
+        r = winproc.run_no_window(
             ["wmic", "shadowcopy", "call", "create",
              "Volume=C:\\", "Context=ClientAccessible"],
             capture_output=True, text=True, timeout=40)
@@ -136,7 +137,7 @@ def _copy_vss(src: str, dst: str) -> bool:
             if False else re.search(r'(\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy\d+)', r.stdout)
         if not m:
             # wmic 输出里通常只给卷路径，另取
-            r2 = subprocess.run(["vssadmin", "list", "shadows"], capture_output=True, text=True, timeout=30)
+            r2 = winproc.run_no_window(["vssadmin", "list", "shadows"], capture_output=True, text=True, timeout=30)
             m2 = re.findall(r"(\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy\d+)", r2.stdout)
             if not m2:
                 return False
@@ -209,7 +210,6 @@ def _decrypt_value(enc: bytes, key: bytes, host: str) -> str:
 
 def browser_running(name: str) -> bool:
     """该浏览器是否正在运行（决定要不要提示用户先关掉）。"""
-    import subprocess
     exe_map = {
         "Chrome": "chrome.exe",
         "Edge": "msedge.exe",
@@ -220,8 +220,8 @@ def browser_running(name: str) -> bool:
     if not exe:
         return False
     try:
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/FO", "CSV"],
-                             capture_output=True, text=True, timeout=10).stdout
+        out = winproc.run_no_window(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/FO", "CSV"],
+                                    capture_output=True, text=True, timeout=10).stdout
         return exe.lower() in out.lower()
     except Exception:
         return False
@@ -229,15 +229,14 @@ def browser_running(name: str) -> bool:
 
 def close_browser(name: str, log=print) -> bool:
     """温和关闭浏览器（用 CloseMainWindow，不强杀，避免丢数据）。"""
-    import subprocess
     exe_map = {"Chrome": "chrome.exe", "Edge": "msedge.exe",
                "Quark": "quark.exe", "UC": "ucbrowser.exe"}
     exe = exe_map.get(name)
     if not exe:
         return False
     try:
-        r = subprocess.run(["taskkill", "/IM", exe], capture_output=True,
-                           text=True, timeout=20)
+        r = winproc.run_no_window(["taskkill", "/IM", exe], capture_output=True,
+                                  text=True, timeout=20)
         ok = r.returncode == 0
         if ok:
             log(f"[浏览器] 已关闭 {name}，等待它释放 cookie 数据库…")

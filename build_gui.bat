@@ -3,16 +3,35 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
+set "PY_CMD="
+set "ICON_FILE=%~dp0assets\KeySteamAutoVerify.ico"
+if defined KSAV_PYTHON set "PY_CMD=%KSAV_PYTHON%"
+if not defined PY_CMD (
+  python -c "import PyInstaller" >nul 2>nul
+  if not errorlevel 1 set "PY_CMD=python"
+)
+if not defined PY_CMD (
+  py -3.13 -c "import PyInstaller" >nul 2>nul
+  if not errorlevel 1 set "PY_CMD=py -3.13"
+)
+if not defined PY_CMD (
+  echo [失败] 没有找到安装了 PyInstaller 的 Python。
+  echo        请先安装依赖，或用 KSAV_PYTHON 指定构建解释器。
+  exit /b 1
+)
+
 echo ============================================
 echo  KeySteam 验证码助手 - GUI 单文件打包
 echo ============================================
 
-python -m PyInstaller ^
+%PY_CMD% -m PyInstaller ^
   --noconfirm ^
   --clean ^
   --onefile ^
   --windowed ^
   --name KeySteamAutoVerify ^
+  --icon "%ICON_FILE%" ^
+  --add-data "%ICON_FILE%;assets" ^
   --collect-all uiautomation ^
   --collect-all comtypes ^
   --hidden-import websocket ^

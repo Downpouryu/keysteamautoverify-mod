@@ -79,6 +79,9 @@ KeySteam 开机弹「KeySteam 验证」窗口，人工流程是：
 - [x] **风控自动恢复**：挑战页单独成类，命中后刷新浏览器登录态并重试一次；
       错误只报 `code/message`；登录态按域净化（去掉 Bing 等无关 cookie）；
       登录后补抓 `acw_sc__v2`/`__puus`/`tfstk`（`tests/test_quark_resilience.py` 7 项）
+- [x] **原创图标与静默子进程（2027-01-01）**：多尺寸 ICO 同时用于 exe、标题栏和任务栏；
+      `src/winproc.py` 为所有显式子进程附加 `CREATE_NO_WINDOW`，`--windowed` 成品运行不再闪命令行窗口；
+      回归共 38 项通过。仅本地重建，尚未发布新版本。
 
 正在进行 / 下一步优先级见 `TODO.md`。
 

@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 
+from . import winproc
+
 _SCRIPT = r'''
 param([string]$Action = "find", [string]$PayloadB64 = "")
 
@@ -304,9 +306,10 @@ def run(action: str, payload: dict | None = None, timeout: float = 90.0) -> dict
     last_err = None
     for flags in (CREATE_BREAKAWAY_FROM_JOB, 0):
         try:
-            proc = subprocess.run(args, capture_output=True,
-                                  timeout=timeout, creationflags=flags,
-                                  env=_clean_env())
+            # 先尝试脱离作业对象；隐藏控制台标志由 winproc 统一合并。
+            proc = winproc.run_no_window(args, capture_output=True,
+                                         timeout=timeout, creationflags=flags,
+                                         env=_clean_env())
             break
         except OSError as e:
             last_err = e

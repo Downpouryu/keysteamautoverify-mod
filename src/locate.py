@@ -15,8 +15,9 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
+
+from . import winproc
 
 EXE_NAME = "keysteam.exe"
 DISPLAY_HINTS = ("keysteam", "key steam", "keysteam 验证")
@@ -69,7 +70,7 @@ def _ok(path: str) -> str:
 # ------------------------------------------------------------------ 进程
 def _pids() -> list[int]:
     try:
-        out = subprocess.run(
+        out = winproc.run_no_window(
             ["tasklist", "/FI", "IMAGENAME eq " + EXE_NAME, "/FO", "CSV", "/NH"],
             capture_output=True, text=True, timeout=15,
             encoding="mbcs", errors="ignore",
