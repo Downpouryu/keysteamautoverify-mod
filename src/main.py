@@ -7,42 +7,38 @@
         │                          EditControl「输入中间 6 位数字…」
         │                          ButtonControl「验证」
         ▼
-    截二维码（PrintWindow，不受遮挡影响）→ OpenCV 解码
+    截二维码（PrintWindow，不受遮挡影响）→ ZXing-C++ 解码
         ▼
     https://key.steamofl.com/q/<id>          （跳板页，需手机 UA）
         ▼  解 BigInt-LCG 工作量证明（无需真手机）
     https://pan.quark.cn/s/<share>
         ▼  匿名可读：stoken + 目录列表
     2026-11-27-0950/2026-11-27 验证码.zip      （约 760 B）
-        ▼  需登录：转存 → 下载
+        ▼  内置下载：游客直下 → 按需登录直下 / 转存
     解压 → 取 6 位数字
         ▼
     写回输入框 → 点「验证」
 
 命令：
-    KeySteamAutoVerify.exe                 双击即用：没开就自动启动，开着就直接扫二维码
-    KeySteamAutoVerify.exe --restart       先关掉再重新启动 KeySteam
-    KeySteamAutoVerify.exe --no-launch     只接管已运行的实例，不自动启动
-    KeySteamAutoVerify.exe --probe         只看界面结构
-    KeySteamAutoVerify.exe --qr-only       只读二维码
-    KeySteamAutoVerify.exe --resolve-only  解析到夸克链接
-    KeySteamAutoVerify.exe --dry-run       拿码但不提交
-    KeySteamAutoVerify.exe --manual        浏览器手动下载
-    KeySteamAutoVerify.exe --code 123456   直接提交指定码
-    KeySteamAutoVerify.exe --clean-drive   清掉网盘里遗留的旧验证码包
+    KeySteamAutoVerify-cli.exe                 双击即用：没开就自动启动，开着就直接扫二维码
+    KeySteamAutoVerify-cli.exe --restart       先关掉再重新启动 KeySteam
+    KeySteamAutoVerify-cli.exe --no-launch     只接管已运行的实例，不自动启动
+    KeySteamAutoVerify-cli.exe --probe         只看界面结构
+    KeySteamAutoVerify-cli.exe --qr-only       只读二维码
+    KeySteamAutoVerify-cli.exe --resolve-only  解析到夸克链接
+    KeySteamAutoVerify-cli.exe --dry-run       拿码但不提交
+    KeySteamAutoVerify-cli.exe --manual        仅内置直下（兼容旧参数）
+    KeySteamAutoVerify-cli.exe --code 123456   直接提交指定码
+    KeySteamAutoVerify-cli.exe --clean-drive   清掉网盘里遗留的旧验证码包
 
-验证码文件约 20 分钟换一次、文件名却不变，所以取码策略是
-「每次新建唯一临时目录转存 → 下载 → 立刻删除该目录」，
-保证拿到的永远是刚转存的那份，而不是上一次的旧包（旧包必然提示失效）。
+直接读取本次分享，必须转存时只使用唯一临时目录。
 """
 from __future__ import annotations
 
 import argparse
-import glob
 import os
 import sys
 import time
-import webbrowser
 
 # Windows 控制台默认 GBK，强制 UTF-8 输出
 try:
@@ -53,11 +49,9 @@ except Exception:
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from src import (app, browser_login, browser_login_cdp, code_extract,
-                 config, locate, qr, quark, resolver, ui, wizard)
+    from src import app, code_extract, config, download, locate, qr, quark, resolver, ui, wizard
 else:
-    from . import (app, browser_login, browser_login_cdp, code_extract,
-               config, locate, qr, quark, resolver, ui, wizard)
+    from . import app, code_extract, config, download, locate, qr, quark, resolver, ui, wizard
 
 
 LOG_FILE = None
@@ -83,34 +77,6 @@ def _base_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-# ------------------------------------------------------------------ 下载监控
-def watch_downloads(seconds: int, since: float):
-    for cand in ("Downloads", "下载"):
-        d = os.path.join(os.path.expanduser("~"), cand)
-        if os.path.isdir(d):
-            downloads = d
-            break
-    else:
-        return None
-
-    log(f"[监控] 盯着 {downloads}（最多 {seconds}s）")
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        newest, newest_t = None, 0.0
-        for pat in ("*.zip", "*.rar", "*.7z"):
-            for p in glob.glob(os.path.join(downloads, pat)):
-                t = os.path.getmtime(p)
-                if t >= since - 5 and t > newest_t:
-                    newest, newest_t = p, t
-        if newest:
-            s1 = os.path.getsize(newest)
-            time.sleep(1.5)
-            if s1 == os.path.getsize(newest) and s1 > 0:
-                return newest
-        time.sleep(1.5)
-    return None
-
-
 # ------------------------------------------------------------------ 主流程
 def run(args) -> int:
     base = _base_dir()
@@ -123,24 +89,13 @@ def run(args) -> int:
 
     # ---- 只做"登录并导出 cookies" ----
     if getattr(args, "login", False):
-        # 快路径：浏览器没在跑就直接读默认 profile
-        got = browser_login_cdp.try_existing_profile()
-        if got and browser_login_cdp.looks_logged_in(got):
-            browser_login_cdp.save(cookies_path, got, log)
-            log(f"[完成] 已从现有浏览器导出 {len(got)} 个 cookie")
-            return 0
-        # 主路径：独立 profile + CDP
-        got = browser_login_cdp.login_and_capture(
-            cookies_path, url=browser_login.QUARK_HOME,
-            timeout=float(cfg.get("login_wait_seconds", 300)),
-            keep_open=getattr(args, "keep_browser", False),
-            log=log,
-            preferred=cfg.get("browser_preference", "auto"))
-        if got:
-            log(f"[完成] cookies 已保存到 {cookies_path}")
-            return 0
-        log("[失败] 没有拿到 cookies")
-        return 3
+        try:
+            download.login(cookies_path, cfg, log, keep_open=args.keep_browser)
+        except quark.QuarkError as e:
+            log(f"[失败] {e}")
+            return 3
+        log("[完成] 已保存夸克登录信息")
+        return 0
 
     # ---- 只做"清理网盘里的旧验证码残留" ----
     if getattr(args, "clean_drive", False):
@@ -155,7 +110,7 @@ def run(args) -> int:
                 qc._sweep_runs(base, None, log)
             log(f"[完成] 清理了 {n} 个旧验证码包")
             return 0
-        except quark.QuarkError as e:
+        except (quark.QuarkError, ValueError, OSError) as e:
             log(f"[失败] 清理出错: {e}")
             return 4
 
@@ -228,18 +183,17 @@ def run(args) -> int:
             for line in diag.get("tried", []):
                 log("   " + line)
             return 3
-        log(f"[二维码] {text}")
-
         if args.qr_only:
+            log(f"[二维码] {text}")
             return 0
 
         try:
-            share_url = resolver.resolve(text, log)
+            share_url = resolver.resolve(text, log if args.resolve_only else lambda _: None)
             break
         except resolver.ResolveError as e:
             log(f"[解析] 第 {attempt} 次失败: {e}")
             if attempt == 2 or args.code:
-                if not args.code and not args.manual:
+                if not args.code:
                     return 3
                 break
 
@@ -254,95 +208,21 @@ def run(args) -> int:
     # ---- 拿验证码 ----
     code = args.code
 
-    if not code and share_url and not args.manual:
-        # ---- 没有 cookies：先试静默导出，不行就引导浏览器登录 ----
-        if not os.path.exists(cookies_path):
-            log(f"[cookies] 没有 {os.path.basename(cookies_path)}")
-            got = None
-            if not getattr(args, "no_auto_cookie", False):
-                log("[cookies] 先看现有浏览器里有没有登录态…")
-                got = browser_login_cdp.try_existing_profile()
-                if got and browser_login_cdp.looks_logged_in(got):
-                    browser_login_cdp.save(cookies_path, got, log)
-                    log(f"[cookies] 从现有浏览器导出 {len(got)} 个 cookie")
-                else:
-                    log("[cookies] 需要你在新窗口里登录一次夸克")
-                    got = browser_login_cdp.login_and_capture(
-                        cookies_path,
-                        url=share_url or browser_login.QUARK_HOME,
-                        timeout=float(cfg.get("login_wait_seconds", 240)),
-                        keep_open=getattr(args, "keep_browser", False),
-                        log=log,
-                        preferred=cfg.get("browser_preference", "auto"))
-            if not got:
-                log("[cookies] 没拿到 cookies，改用浏览器手动下载模式")
-                if cfg.get("open_browser_on_fail", True):
-                    args.manual = True
-
-        if os.path.exists(cookies_path):
-            try:
-                log(f"[夸克] 载入 cookies: {os.path.basename(cookies_path)}")
-                cs = quark.load_cookies(cookies_path)
-                log(f"[夸克] cookie 数 = {len(cs)}")
-                for k in ("kps", "puus", "p_uid", "b-user-id", "sid"):
-                    log(f"   {k}: {'有' if k in cs else '无'}")
-                qc = quark.Quark(cs)
-
-                def _on_challenge():
-                    """风控：刷新浏览器登录态，交给 fetch_code_zip 自动重试一次。"""
-                    log("[夸克] 正在刷新浏览器登录态（应对人机验证）…")
-                    got = browser_login_cdp.refresh_session(
-                        cookies_path,
-                        timeout=float(cfg.get("login_wait_seconds", 300)),
-                        log=log,
-                        preferred=cfg.get("browser_preference", "auto"))
-                    if got:
-                        log(f"[夸克] 已刷新登录态（{len(got)} 个 cookie）")
-                    return got or None
-
-                fname, blob = qc.fetch_code_zip(
-                    share_url, log,
-                    base_folder=cfg.get("quark_save_dir") or "",
-                    cleanup=bool(cfg.get("quark_cleanup", True)),
-                    keep_copy=getattr(args, "keep_code", False),
-                    on_challenge=_on_challenge)
-                info = code_extract.extract_codes(fname, blob, log)
-                code = code_extract.pick_code(info)
-                log(f"[提取] 6位={info['six'][:5]} 完整={info['full'][:3]}")
-                if not code:
-                    log(f"[失败] 包里没找到 6 位码：{info}")
-                    return 4
-                log(f"[提取] 验证码 = {code}")
-            except quark.QuarkError as e:
-                log(f"[夸克] 自动流程失败: {e}")
-                if cfg.get("open_browser_on_fail", True):
-                    args.manual = True
-
-    if not code and args.manual:
-        since = time.time()
-        target = share_url or text
-        log(f"[浏览器] 打开: {target}")
+    if not code:
         try:
-            webbrowser.open(target)
-        except Exception as e:
-            log(f"[浏览器] 打开失败: {e}")
-        fpath = watch_downloads(int(cfg["download_watch_seconds"]), since)
-        if not fpath:
-            log("[失败] 没等到下载文件")
-            return 5
-        log(f"[下载] {os.path.basename(fpath)}")
-        with open(fpath, "rb") as f:
-            blob = f.read()
-        info = code_extract.extract_codes(os.path.basename(fpath), blob, log)
-        code = code_extract.pick_code(info)
+            fname, blob = download.fetch_archive(
+                share_url, cookies_path, cfg, log,
+                keep_copy=getattr(args, "keep_code", False),
+                direct_only=args.manual,
+                confirm_login=None if args.no_auto_cookie else getattr(args, "confirm_login", None))
+        except quark.QuarkError as e:
+            log(f"[失败] 夸克下载失败：{e}")
+            return 4
+        code = code_extract.pick_code(code_extract.extract_codes(fname, blob, log))
         if not code:
-            log(f"[失败] 提取不到 6 位码: {info}")
+            log("[失败] 压缩包里没找到 6 位验证码")
             return 4
         log(f"[提取] 验证码 = {code}")
-
-    if not code:
-        log("[失败] 没有可用验证码")
-        return 4
 
     if args.dry_run:
         log(f"[dry-run] 拿到验证码 {code}，不提交")
@@ -398,7 +278,9 @@ def main() -> int:
     ap.add_argument("--qr-only", action="store_true")
     ap.add_argument("--resolve-only", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--manual", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--direct-only", "--manual", dest="manual", action="store_true",
+                      help="只用内置直下，禁止转存（兼容原 --manual）")
     ap.add_argument("--code", default="")
     ap.add_argument("--probe", action="store_true")
     ap.add_argument("--restart", action="store_true", help="由本工具重启 KeySteam")
@@ -407,13 +289,13 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--log", default="", help="把日志同时写到文件")
     ap.add_argument("--no-auto-cookie", action="store_true",
-                    help="不从浏览器自动导出 cookie")
+                    help="禁止弹出登录提示（命令行默认行为）")
     ap.add_argument("--keep-browser", action="store_true",
                     help="登录用的浏览器窗口不自动关闭")
     ap.add_argument("--login", action="store_true",
                     help="只做浏览器登录并导出 cookies，不继续验证流程")
-    ap.add_argument("--keep-code", action="store_true",
-                    help="取完码后保留网盘里的临时目录（仅调试用）")
+    mode.add_argument("--keep-code", action="store_true",
+                      help="强制转存并保留本次目录（仅调试用）")
     ap.add_argument("--clean-drive", action="store_true",
                     help="只清理网盘里遗留的旧验证码包，然后退出")
     # 双击运行（没有任何命令行参数）-> 直接进交互向导，不需要用户敲命令

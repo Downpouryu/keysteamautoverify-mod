@@ -13,8 +13,11 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import sys
+import zipfile
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -27,6 +30,18 @@ SHARE_NAME = "2026-11-27 验证码.zip"
 
 
 # --------------------------------------------------------------------- 假网盘
+def _zip(content: bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("test.txt", content)
+    return buf.getvalue()
+
+
+def _read(blob: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        return archive.read("test.txt")
+
+
 class FakeDrive:
     def __init__(self, share_blob: bytes = b"CODE=v2-fresh"):
         self.items: dict[str, dict] = {}
@@ -97,15 +112,22 @@ def _install(drive: FakeDrive):
             return {"data": {"status": 2}}
 
         if path == "/file/sort":
-            return {"data": {"list": drive.children(params.get("pdir_fid", "0"))}}
+            items = drive.children(params.get("pdir_fid", "0"))
+            for item in items:
+                if not item["dir"]:
+                    item["size"] = len(_zip(item["blob"]))
+            return {"data": {"list": items}}
 
         if path == "/file":                       # mkdir
             fid = drive.add(body["pdir_fid"], body["file_name"], is_dir=True)
             return {"data": {"fid": fid}}
 
         if path == "/file/download":
+            # 此组测试专门覆盖需要先转存的分享。
+            if "pwd_id" in body:
+                raise quark.DirectUnavailable("需要转存")
             fid = body["fids"][0]
-            return {"data": [{"fid": fid, "download_url": "mock://" + fid}]}
+            return {"data": [{"fid": fid, "download_url": "https://dl.quark.cn/" + fid}]}
 
         if path == "/file/delete":
             drive.delete_bodies.append(dict(body))
@@ -125,17 +147,11 @@ def _install(drive: FakeDrive):
         raise AssertionError("未模拟的接口: " + path)
 
     def fake_get(self, url, timeout=None, **kw):
-        fid = url.split("mock://", 1)[1]
-        blob = drive.items[fid]["blob"]
-
-        class _Resp:
-            content = blob
-            status_code = 200
-
-            def raise_for_status(self):
-                pass
-
-        return _Resp()
+        fid = url.rsplit("/", 1)[1]
+        response = requests.Response()
+        response.status_code = 200
+        response.raw = io.BytesIO(_zip(drive.items[fid]["blob"]))
+        return response
 
     quark.Quark._req = fake_req
     requests.Session.get = fake_get
@@ -174,10 +190,10 @@ def test_fetch_returns_fresh_archive():
         name, blob = _client().fetch_code_zip(
             "https://pan.quark.cn/s/abc123", _quiet, cleanup=True)
         assert name == SHARE_NAME, name
-        assert blob == b"CODE=v2-fresh", f"拿到了旧包: {blob!r}"
-        # 旧残留 + 临时目录都该清理掉
-        left = [n for n in drive.names() if n == SHARE_NAME or n.startswith("run-")]
-        assert not left, f"仍有残留: {left}"
+        assert _read(blob) == b"CODE=v2-fresh", f"拿到了旧包: {blob!r}"
+        # 下载只负责本次目录，根目录旧文件必须由用户显式清理。
+        assert drive.find("0", SHARE_NAME)["blob"] == b"CODE=v1-STALE"
+        assert not any(n.startswith("run-") for n in drive.names())
 
 
 def test_consecutive_runs_both_fresh():
@@ -187,8 +203,8 @@ def test_consecutive_runs_both_fresh():
         _, first = qc.fetch_code_zip("https://pan.quark.cn/s/abc123", _quiet)
         drive.share_blob = b"CODE=v3-newer"
         _, second = qc.fetch_code_zip("https://pan.quark.cn/s/abc123", _quiet)
-        assert first == b"CODE=v2-fresh", first
-        assert second == b"CODE=v3-newer", f"第二次拿到旧包: {second!r}"
+        assert _read(first) == b"CODE=v2-fresh", first
+        assert _read(second) == b"CODE=v3-newer", f"第二次拿到旧包: {second!r}"
 
 
 def test_delete_contract():
@@ -224,3 +240,32 @@ def test_legacy_cleanup_removes_root_zips():
         assert "KeySteam_3.3.2_x64-setup.exe" in remaining, remaining
         assert not any(n.endswith(".zip") for n in remaining), remaining
         assert keep in drive.items, "非验证码文件被误删"
+
+
+def test_transfer_failure_only_cleans_current_run():
+    with fake_drive() as drive:
+        client = _client()
+        parent = drive.add("0", "KeySteam验证码", is_dir=True)
+        other = drive.add(parent, "run-other", is_dir=True)
+        with patch.object(client, "_download", side_effect=quark.QuarkError("失败")):
+            try:
+                client.fetch_code_zip("https://pan.quark.cn/s/abc123", _quiet, base_folder="")
+            except quark.QuarkError:
+                pass
+            else:
+                raise AssertionError("下载应失败")
+        assert [item["fid"] for item in drive.children(parent)] == [other]
+        assert drive.find("0", SHARE_NAME)["blob"] == b"CODE=v1-STALE"
+
+
+def test_mkdir_failure_never_deletes_root_or_history():
+    with fake_drive() as drive:
+        client = _client()
+        with patch.object(client, "mkdir", side_effect=quark.QuarkError("无空间")):
+            try:
+                client.fetch_code_zip("https://pan.quark.cn/s/abc123", _quiet)
+            except quark.QuarkError:
+                pass
+            else:
+                raise AssertionError("建目录应失败")
+        assert drive.names() == [SHARE_NAME] and not drive.delete_bodies

@@ -1,0 +1,8 @@
+# Windows x64, Python 3.12 / 3.13
+requests>=2.32,<3
+websocket-client>=1.8,<2
+Pillow>=11
+zxing-cpp>=3.2.3,<4
+uiautomation>=2.0.20,<3
+comtypes>=1.4,<2
+PyInstaller>=6.16,<7

@@ -15,7 +15,7 @@ import ctypes
 from ctypes import wintypes
 from typing import Optional
 
-import numpy as np
+from PIL import Image
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -89,8 +89,8 @@ def get_window_rect(hwnd: int) -> tuple[int, int, int, int]:
     return r.left, r.top, r.right - r.left, r.bottom - r.top
 
 
-def capture_window(hwnd: int) -> Optional[np.ndarray]:
-    """抓窗口位图，返回 BGR ndarray。"""
+def capture_window(hwnd: int) -> Optional[Image.Image]:
+    """把自上而下的 BGRA 位图直接交给 Pillow。"""
     hw = _hwnd(hwnd)
     if not hw:
         return None
@@ -123,37 +123,25 @@ def capture_window(hwnd: int) -> Optional[np.ndarray]:
     bi.bmiHeader.biCompression = BI_RGB
 
     buf = ctypes.create_string_buffer(int(w) * int(h) * 4)
-    gdi32.GetDIBits(HDC(hdc_mem), HBITMAP(hbmp), 0, int(h), buf,
-                    ctypes.byref(bi), DIB_RGB_COLORS)
-
     gdi32.SelectObject(HDC(hdc_mem), HGDIOBJ(old))
+    rows = gdi32.GetDIBits(HDC(hdc_mem), HBITMAP(hbmp), 0, int(h), buf,
+                           ctypes.byref(bi), DIB_RGB_COLORS)
     gdi32.DeleteObject(HGDIOBJ(hbmp))
     gdi32.DeleteDC(HDC(hdc_mem))
     user32.ReleaseDC(wintypes.HWND(hw), HDC(hdc_window))
 
-    if not ok:
+    if not ok or rows != h:
         return None
 
-    arr = np.frombuffer(buf.raw, dtype=np.uint8).reshape(int(h), int(w), 4)
-    return arr[:, :, :3].copy()      # BGRA -> BGR
+    return Image.frombytes("RGB", (w, h), buf.raw, "raw", "BGRX")
 
 
-def crop(img: np.ndarray, x: int, y: int, w: int, h: int) -> Optional[np.ndarray]:
+def crop(img: Image.Image, x: int, y: int, w: int, h: int) -> Optional[Image.Image]:
     if img is None:
         return None
-    H, W = img.shape[:2]
+    W, H = img.size
     x0 = max(0, int(x)); y0 = max(0, int(y))
     x1 = min(W, int(x) + int(w)); y1 = min(H, int(y) + int(h))
     if x1 <= x0 or y1 <= y0:
         return None
-    return img[y0:y1, x0:x1].copy()
-
-
-def capture_region_of_window(hwnd: int, screen_x: int, screen_y: int,
-                             w: int, h: int) -> Optional[np.ndarray]:
-    """给定屏幕坐标矩形，在窗口位图里裁出对应区域。"""
-    win_left, win_top, _ww, _wh = get_window_rect(hwnd)
-    img = capture_window(hwnd)
-    if img is None:
-        return None
-    return crop(img, int(screen_x) - win_left, int(screen_y) - win_top, w, h)
+    return img.crop((x0, y0, x1, y1))

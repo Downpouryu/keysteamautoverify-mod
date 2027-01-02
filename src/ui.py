@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 _FROZEN = bool(getattr(sys, "frozen", False))
 FORCE_PS = os.environ.get("KSAV_PS", "") == "1"
@@ -34,8 +35,12 @@ def window_handle() -> int:
 
 def find_window(timeout: float = 20.0):
     if USE_PS:
-        from . import uia as _u
-        return _u.find_main_window(timeout)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if hwnd := window_handle():
+                return hwnd
+            time.sleep(0.4)
+        return None
     return _native.find_main_window(timeout)
 
 

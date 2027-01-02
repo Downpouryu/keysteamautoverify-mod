@@ -7,15 +7,20 @@ echo ============================================
 echo  KeySteam 验证码自动化 - 打包
 echo ============================================
 
-python -m PyInstaller ^
+if not defined KSAV_PYTHON if exist ".venv\Scripts\python.exe" set "KSAV_PYTHON=.venv\Scripts\python.exe"
+if not defined KSAV_PYTHON set "KSAV_PYTHON=python"
+%KSAV_PYTHON% -c "import zxingcpp, PIL.ImageGrab, requests, websocket" || exit /b 1
+%KSAV_PYTHON% -m PyInstaller ^
   --noconfirm ^
   --clean ^
   --onefile ^
   --console ^
-  --name KeySteamAutoVerify ^
-  --collect-all uiautomation ^
-  --hidden-import comtypes ^
-  --hidden-import comtypes.stream ^
+  --name KeySteamAutoVerify-cli ^
+  --copy-metadata zxing-cpp ^
+  --exclude-module cv2 --exclude-module numpy --exclude-module pytesseract ^
+  --exclude-module PIL.AvifImagePlugin --exclude-module PIL._avif ^
+  --exclude-module uiautomation --exclude-module comtypes ^
+  --exclude-module src.browser_cookie --exclude-module cryptography ^
   --distpath dist ^
   --workpath build ^
   --specpath build ^
@@ -24,13 +29,9 @@ python -m PyInstaller ^
 if errorlevel 1 (
   echo.
   echo [失败] 打包出错
-  pause
   exit /b 1
 )
 
 echo.
-echo [完成] 输出: dist\KeySteamAutoVerify.exe
-copy /y cookies.example.json dist\cookies.example.json >nul 2>&1
-echo.
-echo 使用前请把 cookies.json 放到 exe 同目录。
-pause
+echo [完成] 输出: dist\KeySteamAutoVerify-cli.exe
+endlocal

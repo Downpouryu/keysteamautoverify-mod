@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """夸克网盘（Quark Cloud Drive）客户端。
 
-实测结论（2026-11 验证）：
-    * 分享链接的 token / 目录浏览：**不需要登录**，匿名就能读
-    * 转存(save) / 下载(download)：**需要登录**，否则 401 require login
-    所以 cookies.json 只用在这两步。
+下载策略：用分享文件凭证向 file/download 换取直链。游客请求与账号请求隔离，
+游客下载使用本次取链响应下发的 __pugs。服务端要求登录时由调用方提供登录态。
+如需先转存，只写入本次创建的临时目录。
 
 KeySteam 的分享结构（实测）：
     /s/xxxx
@@ -20,13 +19,8 @@ KeySteam 的分享结构（实测）：
     根目录已经躺着上一次那份同名旧文件（旧码），转存任务于是命中
     "同名文件"，随后下载到的还是旧包 → 提交后提示"验证码失效"。
 
-    现在的做法：
-      1. 每次运行都在 ``KeySteam验证码/`` 下建一个**唯一命名的临时目录**
-         （run-<时间>-<随机>），把分享里的压缩包转存进这个新目录，
-         绝对不会撞上任何历史文件；
-      2. 下载完成后**立刻删掉**这个临时目录（连同里面的压缩包），
-         自己的网盘回到干净状态；
-      3. 顺便扫一遍根目录，把旧版本遗留的 ``*验证码*.zip`` 等残留清掉。
+    直接下载无需写网盘。转存路径每次创建独立 run-* 子目录并在 finally 清理，
+    历史残留只在显式执行 --clean-drive 时处理。
 """
 from __future__ import annotations
 
@@ -35,20 +29,32 @@ import re
 import secrets
 import time
 from typing import Any, Optional
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
 BASE = "https://drive-pc.quark.cn/1/clouddrive"
 COMMON = {"pr": "ucpro", "fr": "pc"}
 
+DOWNLOAD_PARAMS = {"sys": "win32", "ve": "3.23.2"}
+MAX_ARCHIVE_BYTES = 8 * 1024 * 1024  # 只处理小型验证码包
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 "
+    "Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch"
 )
 
 
 class QuarkError(RuntimeError):
     pass
+
+
+class QuarkLoginRequired(QuarkError):
+    """服务器要求登录或登录已失效。"""
+
+
+class DirectUnavailable(QuarkError):
+    """分享不支持直接下载，可在已登录的情况下改用转存。"""
 
 
 class QuarkChallenge(QuarkError):
@@ -88,7 +94,7 @@ def _brief(data: Any, limit: int = 180) -> str:
 def parse_share_url(url: str) -> tuple[str, str]:
     m = re.search(r"/(?:s|web/share)/([A-Za-z0-9]+)", url)
     if not m:
-        raise QuarkError(f"看不懂的分享链接: {url}")
+        raise QuarkError("分享链接格式不正确，请刷新二维码")
     pwd_id = m.group(1)
     m2 = re.search(r"[?&]pwd=([A-Za-z0-9]{1,8})", url)
     return pwd_id, (m2.group(1) if m2 else "")
@@ -145,7 +151,7 @@ def load_cookies(path: str) -> dict:
     if not has_core:
         raise QuarkError(
             "cookies.json 里没有夸克登录凭据（需要 __kps / __puus 这类）。"
-            "请重新运行程序让它自动导出，或在浏览器登录夸克后重新导出。")
+            "请使用 --login 重新登录夸克。")
     return c
 
 
@@ -159,10 +165,7 @@ class Quark:
             "Origin": "https://pan.quark.cn",
             "Accept": "application/json, text/plain, */*",
         })
-        self.logged_in = bool(cookies)
-        for k, v in (cookies or {}).items():
-            self.s.cookies.set(k, v, domain=".quark.cn")
-            self.s.cookies.set(k, v, domain=".uc.cn")
+        self.reset_cookies(cookies)
         self.timeout = timeout
 
     # ---------- 底层 ----------
@@ -174,13 +177,15 @@ class Quark:
             q.update(params)
         try:
             if method.upper() == "GET":
-                r = self.s.get(url, params=q, timeout=self.timeout)
+                r = self.s.get(url, params=q, timeout=self.timeout, allow_redirects=False)
             else:
                 r = self.s.post(url, params=q, json=body or {},
-                                timeout=self.timeout)
+                                timeout=self.timeout, allow_redirects=False)
         except requests.RequestException as e:
-            raise QuarkError(f"网络请求失败: {e}") from e
+            raise QuarkError(f"夸克网络请求失败（{type(e).__name__}），请检查网络") from None
 
+        if 300 <= r.status_code < 400:
+            raise QuarkError("夸克接口发生重定向，请检查网络")
         txt = r.text or ""
         stripped = txt.lstrip()
 
@@ -195,18 +200,29 @@ class Quark:
             data = r.json()
         except Exception:
             raise QuarkError(
-                f"响应不是 JSON（HTTP {r.status_code}）: {stripped[:120]}")
+                f"响应不是 JSON（HTTP {r.status_code}），请稍后重试")
 
         # 3) 业务错误 —— 只报 code/message，绝不整块 JSON 打屏
-        code = data.get("code")
-        if code not in (0, 200, None):
-            brief = _brief(data)
-            if code == 31001:
-                raise QuarkError(f"需要登录（31001 require login）。{brief}")
-            raise QuarkError(f"夸克接口错误：{brief}")
+        if not isinstance(data, dict):
+            raise QuarkError("夸克接口响应格式异常")
+        code = str(data.get("code") or 0)
+        if r.status_code == 401 or code in {"31001", "401"}:
+            raise QuarkLoginRequired("夸克要求登录或登录已过期，请登录后重试")
+        if path == "/file/download" and body and "pwd_id" in body:
+            if code == "23018" and not self.logged_in:
+                raise QuarkLoginRequired("该文件超过夸克游客下载限制，需要登录")
+            if code in {"23018", "21001", "14001", "403"} or r.status_code == 403:
+                raise DirectUnavailable(f"分享无法直下（{_brief(data)}）")
+        if (code not in {"0", "200"} or r.status_code >= 400
+                or str(data.get("status", 200)) not in {"0", "200"}):
+            raise QuarkError(f"夸克接口错误（HTTP {r.status_code}）：{_brief(data)}")
 
-        if r.status_code >= 400:
-            raise QuarkError(f"夸克接口 HTTP {r.status_code}：{_brief(data)}")
+        if path == "/file/download":
+            # 取链和下载可能分属不同主机。优先使用签发本次直链时更新的会话值。
+            names = {"__puus", "__pus"} if self.logged_in else {"__pugs"}
+            for cookie in r.cookies:
+                if cookie.name in names and cookie.value:
+                    self.s.cookies.set(cookie.name, cookie.value, domain=".quark.cn", secure=True)
         return data
 
     # ---------- 分享（匿名可用）----------
@@ -215,7 +231,7 @@ class Quark:
                       body={"pwd_id": pwd_id, "passcode": passcode})
         st = (d.get("data") or {}).get("stoken")
         if not st:
-            raise QuarkError(f"取 stoken 失败: {d}")
+            raise QuarkError(f"取 stoken 失败: {_brief(d)}")
         return st
 
     def share_detail(self, pwd_id: str, stoken: str,
@@ -244,7 +260,7 @@ class Quark:
                       })
         tid = (d.get("data") or {}).get("task_id")
         if not tid:
-            raise QuarkError(f"转存失败: {d}")
+            raise QuarkError(f"转存失败: {_brief(d)}")
         return tid
 
     def wait_task(self, task_id: str, timeout: float = 120.0,
@@ -259,9 +275,9 @@ class Quark:
             if st == 2:
                 return last
             if st == 3:
-                raise QuarkError(f"任务失败: {last}")
+                raise QuarkError(f"任务失败: {_brief(last)}")
             time.sleep(interval)
-        raise QuarkError(f"任务超时 {timeout}s: {last}")
+        raise QuarkError(f"任务超时 {timeout}s: {_brief(last)}")
 
     # ---------- 自己的文件（需登录）----------
     def list_dir(self, pdir_fid: str = "0") -> list[dict]:
@@ -272,7 +288,7 @@ class Quark:
         return ((d.get("data") or {}).get("list")) or []
 
     def download_urls(self, fids: list[str]) -> list[dict]:
-        d = self._req("POST", "/file/download", body={"fids": fids})
+        d = self._req("POST", "/file/download", params=DOWNLOAD_PARAMS, body={"fids": fids})
         return d.get("data") or []
 
     # ---------- 目录 / 删除（需登录）----------
@@ -286,7 +302,7 @@ class Quark:
         })
         fid = (d.get("data") or {}).get("fid")
         if not fid:
-            raise QuarkError(f"建目录失败: {d}")
+            raise QuarkError(f"建目录失败: {_brief(d)}")
         return fid
 
     def ensure_folder(self, name: str, pdir_fid: str = "0") -> str:
@@ -382,14 +398,12 @@ class Quark:
     def find_code_zip(self, share_url: str, log=print) -> dict:
         """在分享里定位到验证码压缩包，返回 {fid, token, name, pwd_id, stoken}。"""
         pwd_id, passcode = parse_share_url(share_url)
-        log(f"[夸克] 分享 {pwd_id}（psw={passcode or '无'}）")
+        log("[夸克] 正在读取分享目录…")
         stoken = self.share_token(pwd_id, passcode)
         log("[夸克] stoken 已获取（此步无需登录）")
 
         root = self.share_detail(pwd_id, stoken, "0")
         log(f"[夸克] 根目录 {len(root)} 项")
-        for it in root:
-            log(f"   - {it.get('file_name')} ({'目录' if it.get('dir') else '文件'})")
 
         # 直接命中
         hit = self._pick_code_zip(root)
@@ -402,9 +416,6 @@ class Quark:
                 continue
             sub = self.share_detail(pwd_id, stoken, it["fid"])
             log(f"[夸克] 进入目录 {it.get('file_name')}：{len(sub)} 项")
-            for x in sub:
-                log(f"   - {x.get('file_name')} "
-                    f"({'目录' if x.get('dir') else str(x.get('size')) + ' B'})")
             hit = self._pick_code_zip(sub)
             if hit:
                 return self._pack(hit, pwd_id, stoken)
@@ -415,7 +426,7 @@ class Quark:
     def _pack(item: dict, pwd_id: str, stoken: str) -> dict:
         return {
             "fid": item["fid"],
-            "token": item.get("share_fid_token", ""),
+            "token": item.get("share_fid_token") or item.get("fid_token", ""),
             "name": item.get("file_name", ""),
             "size": item.get("size", 0),
             "pwd_id": pwd_id,
@@ -423,37 +434,29 @@ class Quark:
         }
 
     # ---------- cookie 热替换 ----------
-    def reset_cookies(self, cookies: dict) -> None:
+    def reset_cookies(self, cookies: dict | None) -> None:
         """换成新的登录态（风控恢复后重试用）。"""
         self.s.cookies.clear()
         for k, v in (cookies or {}).items():
-            self.s.cookies.set(k, v, domain=".quark.cn")
-            self.s.cookies.set(k, v, domain=".uc.cn")
+            self.s.cookies.set(k, v, domain=".quark.cn", secure=True)
+            self.s.cookies.set(k, v, domain=".uc.cn", secure=True)
         self.logged_in = bool(cookies)
 
     def fetch_code_zip(self, share_url: str, log=print, *,
                        base_folder: str = "KeySteam验证码",
                        cleanup: bool = True,
                        keep_copy: bool = False,
+                       direct_only: bool = False,
                        on_challenge=None) -> tuple[str, bytes]:
-        """转存 + 下载验证码压缩包，返回 (文件名, 字节)。
-
-        每次运行都用**全新临时目录**，拿到即删：
-        验证码约 20 分钟换一次、文件名却不变，旧的"转存到根目录"做法
-        第二次会命中上一次那份旧包 → 提交必然提示"验证码失效"。
-
-        on_challenge：命中风控（QuarkChallenge）时的回调，返回新的 cookie dict
-        就自动替换登录态并重试一次；返回 None 则把原异常抛给上层。
-        """
+        """下载分享包，风控交由调用方确认后最多刷新一次。"""
         try:
             return self._fetch_code_zip_once(
                 share_url, log, base_folder=base_folder,
-                cleanup=cleanup, keep_copy=keep_copy)
+                cleanup=cleanup, keep_copy=keep_copy, direct_only=direct_only)
         except QuarkChallenge as e:
             if on_challenge is None:
                 raise
             log(f"[夸克] 触发风控：{e}")
-            log("[夸克] 正在刷新浏览器登录态，然后重试一次…")
             fresh = on_challenge()
             if not fresh:
                 raise
@@ -461,57 +464,63 @@ class Quark:
             log(f"[夸克] 已换用新登录态（{len(fresh)} 个 cookie），重试")
             return self._fetch_code_zip_once(
                 share_url, log, base_folder=base_folder,
-                cleanup=cleanup, keep_copy=keep_copy)
+                cleanup=cleanup, keep_copy=keep_copy, direct_only=direct_only)
 
     def _fetch_code_zip_once(self, share_url: str, log=print, *,
                              base_folder: str = "KeySteam验证码",
                              cleanup: bool = True,
-                             keep_copy: bool = False) -> tuple[str, bytes]:
-        if not self.logged_in:
-            raise QuarkError("下载验证码需要登录夸克，请提供 cookies.json")
-
+                             keep_copy: bool = False,
+                             direct_only: bool = False) -> tuple[str, bytes]:
         info = self.find_code_zip(share_url, log)
         log(f"[夸克] 目标: {info['name']} ({info['size']} B)")
-
-        if cleanup:
-            self.clear_legacy_code_files(log)
-
-        run_dir: Optional[str] = None
-        parent = "0"
         try:
-            # ---- 1. 建一个谁也撞不到的新目录 ----
-            if base_folder:
-                parent = self.ensure_folder(base_folder)
-                run_name = "run-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"),
-                                          secrets.token_hex(3))
-                run_dir = self.mkdir(run_name, parent)
-                log(f"[夸克] 本次转存目录: {base_folder}/{run_name}")
-                dest = run_dir
-            else:
-                log("[夸克] 直接在根目录转存（不做隔离）")
-                dest = "0"
+            size = int(info["size"] or 0)
+        except (TypeError, ValueError):
+            raise QuarkError("分享文件大小无效，请刷新后重试") from None
+        if size > MAX_ARCHIVE_BYTES:
+            raise QuarkError("验证码包超过 8 MiB，请检查分享内容")
 
-            # ---- 2. 转存到这个新目录 ----
+        if direct_only or (cleanup and not keep_copy):
+            try:
+                return self._direct_download(info, log)
+            except DirectUnavailable as exc:
+                if not self.logged_in:
+                    raise QuarkLoginRequired("该分享不支持游客直下，请登录夸克") from exc
+                if direct_only:
+                    raise
+                log("[夸克] 分享无法直下，改用临时目录转存")
+
+        if not self.logged_in:
+            raise QuarkLoginRequired("转存需要登录夸克")
+        base_folder = base_folder or "KeySteam验证码"
+        parent = self.ensure_folder(base_folder)
+        run_name = time.strftime("run-%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+        run_dir = self.mkdir(run_name, parent)
+        try:
+            log(f"[夸克] 本次转存目录: {base_folder}/{run_name}")
             tid = self.save_share(info["pwd_id"], info["stoken"],
-                                  info["fid"], info["token"],
-                                  to_pdir_fid=dest)
-            log(f"[夸克] 转存任务 {tid}，等待…")
+                                  info["fid"], info["token"], to_pdir_fid=run_dir)
             self.wait_task(tid)
-            log("[夸克] 转存完成（拿到的是刚转存的这一份，不是旧包）")
-
-            target = self._locate_saved(info, dest, log)
-            name, blob = self._download(target, log)
-            return name, blob
+            target = self._locate_saved(info, run_dir, log)
+            return self._download(target, log)
         finally:
-            # ---- 3. 无论成功失败，都把这个临时目录删掉 ----
-            if cleanup and not keep_copy:
-                if run_dir:
-                    if self._delete_tree(run_dir, log):
-                        log("[夸克] 临时目录已删除，网盘里不会留旧码")
-                else:
-                    self._delete_by_names([info["name"]], log)
-                if base_folder:
-                    self._sweep_runs(base_folder, run_dir, log)
+            if cleanup and not keep_copy and self._delete_tree(run_dir, log):
+                log("[夸克] 本次临时目录已删除")
+
+    def _direct_download(self, info: dict, log) -> tuple[str, bytes]:
+        if not info["token"]:
+            raise DirectUnavailable("分享文件缺少下载凭证")
+        mode = "账号" if self.logged_in else "游客"
+        log(f"[夸克] 正在{mode}直下，无需转存…")
+        result = self._req("POST", "/file/download", params=DOWNLOAD_PARAMS, body={
+            "pwd_id": info["pwd_id"], "stoken": info["stoken"],
+            "fids": [info["fid"]], "fids_token": [info["token"]],
+            "speedup_session": "", "token": "",
+        })
+        links = result.get("data")
+        if not links:
+            raise DirectUnavailable("分享没有返回直链")
+        return info["name"], self._read_link(links, log, info["size"])
 
     # ---------- 内部小工具 ----------
     def _locate_saved(self, info: dict, pdir_fid: str, log=print) -> dict:
@@ -521,6 +530,8 @@ class Quark:
         for _ in range(12):
             try:
                 items = [f for f in self.list_dir(pdir_fid) if not f.get("dir")]
+            except (QuarkLoginRequired, QuarkChallenge):
+                raise
             except QuarkError:
                 items = []
             for f in items:
@@ -541,29 +552,50 @@ class Quark:
 
     def _download(self, target: dict, log=print) -> tuple[str, bytes]:
         urls = self.download_urls([target["fid"]])
-        if not urls:
-            raise QuarkError("拿不到下载直链")
-        url = urls[0].get("download_url")
-        if not url:
-            raise QuarkError(f"下载直链为空: {urls[0]}")
-        log("[夸克] 开始下载…")
-        r = self.s.get(url, timeout=180)
-        r.raise_for_status()
-        blob = r.content or b""
-        if not blob:
-            raise QuarkError("下载到的文件是空的")
-        log(f"[夸克] 下载完成 {len(blob)} B")
-        return target.get("file_name") or "code.zip", blob
+        return target.get("file_name") or "code.zip", self._read_link(urls, log, target.get("size"))
 
-    def _delete_by_names(self, names: list[str], log=print) -> int:
-        """兜底：按文件名在根目录删掉残留（不走临时目录时用）。"""
-        want = set(n for n in names if n)
-        doomed = [it["fid"] for it in self.list_dir("0")
-                  if not it.get("dir") and it.get("file_name") in want]
-        if doomed and self.delete_items(doomed, log):
-            log(f"[夸克] 已删除根目录残留 {len(doomed)} 个")
-            return len(doomed)
-        return 0
+    def _read_link(self, links: list[dict], log, expected_size=None) -> bytes:
+        """保持签发的 URL 不变，限制跳转域名和流式读取大小。"""
+        if not isinstance(links, list) or not links or not isinstance(links[0], dict):
+            raise QuarkError("夸克未返回有效下载地址")
+        url = links[0].get("download_url")
+        if not isinstance(url, str) or not url:
+            raise DirectUnavailable("下载地址为空")
+        log("[夸克] 开始内置下载…")
+        try:
+            for _ in range(4):
+                parsed = urlsplit(url)
+                if (parsed.scheme != "https" or parsed.username is not None
+                        or not (parsed.hostname or "").endswith((".quark.cn", ".uc.cn"))):
+                    raise QuarkError("下载地址不属于夸克，请刷新分享后重试")
+                with self.s.get(url, timeout=self.timeout, stream=True,
+                                allow_redirects=False) as resp:
+                    if resp.is_redirect:
+                        url = urljoin(url, resp.headers["Location"])
+                        continue
+                    if resp.status_code in (401, 403, 412):
+                        raise DirectUnavailable(f"夸克未授权此直链（HTTP {resp.status_code}）")
+                    if resp.status_code != 200:
+                        raise QuarkError(f"夸克下载失败（HTTP {resp.status_code}）")
+                    data = bytearray()
+                    for chunk in resp.iter_content(65536):
+                        if len(data) + len(chunk) > MAX_ARCHIVE_BYTES:
+                            raise QuarkError("下载内容超过 8 MiB，已停止")
+                        data.extend(chunk)
+                    break
+            else:
+                raise QuarkError("下载地址重定向次数过多")
+        except (requests.RequestException, ValueError) as exc:
+            raise QuarkError(f"下载失败（{type(exc).__name__}），请检查网络后重试") from None
+
+        if data[:256].lstrip().startswith(b"<"):
+            raise QuarkChallenge("夸克下载返回验证页面，请完成验证后重试")
+        if not data.startswith((b"PK\x03\x04", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c")):
+            raise QuarkError("下载内容不是有效的验证码压缩包")
+        if str(expected_size).isdigit() and int(expected_size) > 0 and len(data) != int(expected_size):
+            raise QuarkError("下载大小与分享文件不一致，请重试")
+        log(f"[夸克] 下载完成 {len(data)} B")
+        return bytes(data)
 
     def _sweep_runs(self, base_folder: str, keep_fid: Optional[str],
                     log=print) -> int:

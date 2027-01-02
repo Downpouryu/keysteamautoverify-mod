@@ -1,13 +1,7 @@
 # -*- coding: utf-8 -*-
 """零参数交互向导 —— 双击直接跑这个。
 
-完整流程（全程无需输入任何命令）：
-    1. 检查 cookies.json；没有就自动开浏览器 → 等你登录 → 自动生成
-    2. 找到 KeySteam 的验证弹窗
-    3. 读二维码 → 解析夸克分享
-    4. 下载验证码压缩包 → 提取 6 位码
-    5. 自动填入并点「验证」
-    6. 结果用自然语言告诉你，等你按回车再关窗
+读取二维码后先尝试游客直下。必须登录时先征得用户确认，下载始终在应用内完成。
 """
 from __future__ import annotations
 
@@ -15,7 +9,7 @@ import os
 import sys
 import time
 
-from . import (app, browser_login_cdp, code_extract, config,
+from . import (app, download, code_extract, config,
                console_ui as cui, locate, qr, quark, resolver)
 from . import ui as uiops
 
@@ -27,55 +21,6 @@ def _base_dir() -> str:
 
 
 TOTAL_STEPS = 5
-
-
-# --------------------------------------------------------------- 第 1 步：cookie
-def ensure_cookies(cookies_path: str, share_url: str, cfg: dict) -> bool:
-    cui.step(3, TOTAL_STEPS, "检查夸克登录状态")
-
-    if os.path.exists(cookies_path):
-        cui.ok(f"已有登录信息：{os.path.basename(cookies_path)}")
-        return True
-
-    cui.warn("还没登录过夸克，需要先登录一次（只需一次）")
-    cui.info("")
-
-    # 快路径：浏览器没在跑，直接读
-    got = browser_login_cdp.try_existing_profile()
-    if got and browser_login_cdp.looks_logged_in(got):
-        browser_login_cdp.save(cookies_path, got, cui.info)
-        cui.ok(f"已从浏览器读到登录信息，保存为 {os.path.basename(cookies_path)}")
-        return True
-
-    # 主路径：开独立窗口登录
-    cui.info("正在打开浏览器窗口，请在窗口里登录夸克…")
-    got = browser_login_cdp.login_and_capture(
-        cookies_path,
-        url=share_url or "https://pan.quark.cn/",
-        timeout=float(cfg.get("login_wait_seconds", 300)),
-        keep_open=False,
-        log=lambda m: None,          # 向导自己打进度，屏蔽内部日志
-        progress=_login_progress,
-        preferred=cfg.get("browser_preference", "auto"),
-    )
-    if got:
-        cui.ok(f"登录成功，已保存 {os.path.basename(cookies_path)}（{len(got)} 项）")
-        cui.info("下次运行就不用再登录了")
-        return True
-
-    cui.err("没有检测到登录状态")
-    cui.info("如果你已经登录了，可能是浏览器没关干净，重跑一次即可")
-    return False
-
-
-_last = {"t": 0.0}
-
-
-def _login_progress(remain: int, cookie_count: int) -> None:
-    if remain % 2 and remain != 0:
-        return
-    extra = f"（已拿到 {cookie_count} 项）" if cookie_count else "（等待登录…）"
-    cui.countdown_line("请在弹出的浏览器里登录夸克，", remain, extra)
 
 
 # --------------------------------------------- 第 1 步：启动 / 接管 KeySteam
@@ -153,53 +98,22 @@ def get_share_url(hwnd: int) -> str:
     return ""
 
 
-# ----------------------------------------------------------- 第 4 步：拿验证码
+# ----------------------------------------------------------- 第 3、4 步：下载与提取
 def get_code(share_url: str, cookies_path: str, cfg: dict) -> str:
-    cui.step(4, TOTAL_STEPS, "从网盘获取今天的验证码")
+    cui.step(3, TOTAL_STEPS, "从夸克网盘内置下载")
 
-    cs = quark.load_cookies(cookies_path)
-    qc = quark.Quark(cs)
-
-    # 每次运行都建唯一临时目录，取到码后立刻删 —— 免得撞上 20 分钟前的旧包
-    fetch = dict(base_folder=cfg.get("quark_save_dir") or "",
-                 cleanup=bool(cfg.get("quark_cleanup", True)))
-
-    def _on_challenge():
-        """夸克风控：刷新浏览器登录态后由 fetch_code_zip 自己重试一次。"""
-        cui.warn("夸克要求人机验证（风控），正在刷新浏览器登录态…")
-        got = browser_login_cdp.refresh_session(
-            cookies_path,
-            timeout=float(cfg.get("login_wait_seconds", 300)),
-            log=cui.info,
-            preferred=cfg.get("browser_preference", "auto"))
-        if got:
-            cui.ok(f"已刷新登录态（{len(got)} 项），重新取码")
-        return got or None
+    def confirm_login(reason: str) -> bool:
+        cui.warn(reason + " 登录信息将保存在本机 " + os.path.basename(cookies_path))
+        return input("  打开独立浏览器窗口登录夸克？[y/N] ").strip().lower() in {"y", "yes"}
 
     try:
-        fname, blob = qc.fetch_code_zip(share_url, lambda m: None,
-                                        on_challenge=_on_challenge, **fetch)
-    except quark.QuarkError as e:
-        msg = str(e)
-        cui.err(f"下载失败：{msg}")
-        if "过期" in msg or "登录" in msg or "31001" in msg:
-            cui.info("登录信息可能失效了，正在重新拉取…")
-            got = browser_login_cdp.login_and_capture(
-                cookies_path, url="https://pan.quark.cn/",
-                timeout=float(cfg.get("login_wait_seconds", 300)),
-                keep_open=False, log=lambda m: None,
-                progress=_login_progress,
-                preferred=cfg.get("browser_preference", "auto"))
-            if got:
-                qc = quark.Quark(got)
-                fname, blob = qc.fetch_code_zip(
-                    share_url, lambda m: None,
-                    on_challenge=_on_challenge, **fetch)
-            else:
-                return ""
-        else:
-            return ""
+        fname, blob = download.fetch_archive(
+            share_url, cookies_path, cfg, cui.info, confirm_login=confirm_login)
+    except quark.QuarkError as exc:
+        cui.err(f"下载失败：{exc}")
+        return ""
 
+    cui.step(4, TOTAL_STEPS, "提取验证码")
     cui.ok(f"已下载：{fname}（{len(blob)} 字节）")
     info = code_extract.extract_codes(fname, blob, lambda m: None)
     code = code_extract.pick_code(info)
@@ -270,11 +184,6 @@ def run_wizard() -> int:
     if not share_url:
         cui.press_enter()
         return 3
-
-    # 现在才去准备 cookie（顺便把分享链接带进登录页，登录后直接能存）
-    if not ensure_cookies(cookies_path, share_url, cfg):
-        cui.press_enter()
-        return 1
 
     code = get_code(share_url, cookies_path, cfg)
     if not code:

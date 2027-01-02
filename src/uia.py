@@ -19,8 +19,6 @@ import time
 from ctypes import wintypes
 from typing import Optional
 
-import uiautomation as auto
-
 # 高 DPI 下坐标才是真实屏幕坐标
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -139,6 +137,7 @@ def find_main_window(timeout: float = 20.0, title: str = "KeySteam"):
     判据用「进程可执行文件名 == keysteam.exe」而不是窗口标题或类名，
     因为本工具自己和 DSH 都可能是 Tauri 窗口，只靠类名会认错。
     """
+    import uiautomation as auto  # 打包版只用 Win32 枚举，不加载 COM 后端
     deadline = time.time() + timeout
     while time.time() < deadline:
         for hwnd, cls, ttl in _enum_top_windows():
@@ -193,6 +192,7 @@ def _find_child_by_class(parent_hwnd: int, class_name: str) -> Optional[int]:
 
 def find_render_host(win):
     """精确拿到 Chrome_RenderWidgetHostHWND —— DOM 无障碍树的根。"""
+    import uiautomation as auto
     try:
         hwnd = win.NativeWindowHandle
     except Exception:
