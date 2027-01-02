@@ -110,7 +110,7 @@ def test_click_runs_core_in_worker_shows_and_logs_code():
             assert calls["args"].dry_run is False
             assert app.code_var.get() == "456789"
             assert str(app.button["state"]) == "normal"
-            assert app.button["text"] == gui.BUTTON_TEXT
+            assert app.button["text"] == gui.RETRY_TEXT
 
             codes = (Path(d) / "codes.log").read_text(encoding="utf-8").splitlines()
             assert len(codes) == 1 and codes[0].endswith(" 456789"), codes
@@ -266,3 +266,140 @@ def test_main_sets_windows_app_id_before_creating_tk():
 def test_windows_app_id_skips_non_windows():
     with mock.patch.object(gui.sys, "platform", "linux"):
         assert gui.configure_windows_app_id() is False
+
+
+def test_login_prompt_stays_on_tk_thread_and_cancel_does_not_retry():
+    root = _make_root()
+    if root is None:
+        return
+    calls = []
+
+    def ask(*args, **kwargs):
+        calls.append((threading.get_ident(), kwargs["default"]))
+        return False
+
+    def run(args):
+        assert not args.confirm_login("需要登录")
+        return 4
+
+    try:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gui.core, "run", run), \
+                mock.patch.object(gui.messagebox, "askyesno", ask):
+            app = gui.VerifyApp(root, base_dir=Path(d))
+            app.button.invoke()
+            assert _pump_until_done(root, app)
+            assert calls == [(threading.get_ident(), gui.messagebox.NO)]
+            assert app.code_var.get() == gui.NO_CODE_TEXT
+            assert not app.codes_path.exists()
+    finally:
+        root.destroy()
+
+
+def test_progress_and_prevent_duplicate_requests():
+    root = _make_root()
+    if root is None:
+        return
+    release = threading.Event()
+
+    def run(args):
+        gui.core.log("[夸克] 开始内置下载…")
+        release.wait(4)
+        return 4
+
+    try:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gui.core, "run", side_effect=run) as task:
+            app = gui.VerifyApp(root, Path(d))
+            view = app.view
+            assert view.canvas.itemcget(view.title, "text") == "准备就绪"
+            app.button.invoke()
+            app.button.invoke()
+            deadline = time.monotonic() + 2
+            while view.canvas.itemcget(view.title, "text") != "正在下载验证码":
+                assert time.monotonic() < deadline
+                root.update()
+                time.sleep(.01)
+            assert view._frame_id and task.call_count == 1
+            release.set()
+            assert _pump_until_done(root, app)
+            assert view._frame_id is None and app.button["text"] == gui.RETRY_TEXT
+    finally:
+        release.set()
+        root.destroy()
+
+
+def test_copy_preserves_leading_zero_and_retry_clears_previous_code():
+    root = _make_root()
+    if root is None:
+        return
+
+    def run(args):
+        gui.core.log("[提取] 验证码 = 012345")
+        gui.core.log("[提取] 验证码 = 999999")
+        return 0
+
+    try:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(root, "clipboard_clear"), \
+                mock.patch.object(root, "clipboard_append") as append:
+            app = gui.VerifyApp(root, Path(d))
+            with mock.patch.object(gui.core, "run", run):
+                app.button.invoke()
+                assert _pump_until_done(root, app)
+            view = app.view
+            assert view.canvas.itemcget(view.title, "text") == "验证成功"
+            assert "".join(view.canvas.itemcget(i, "text") for i in view.digits) == "012345"
+            view.copy_button.invoke()
+            assert view.copy_button["text"] == "已复制"
+            with mock.patch.object(gui.core, "run", return_value=4):
+                app.button.invoke()
+                assert not view._copy_id
+                assert _pump_until_done(root, app)
+            assert not view.copy_button.winfo_manager()
+            app._copy()
+            append.assert_called_once_with("012345")
+            assert all(not view.canvas.itemcget(i, "text") for i in view.digits)
+    finally:
+        root.destroy()
+
+
+def test_already_verified_and_recheck():
+    root = _make_root()
+    if root is None:
+        return
+    try:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gui.core, "run", side_effect=[0, 2]):
+            app = gui.VerifyApp(root, Path(d))
+            view = app.view
+            pos = view.canvas.coords(view.title)
+            app.button.invoke()
+            assert _pump_until_done(root, app)
+            assert view.canvas.itemcget(view.title, "text") == "无需验证"
+            assert view.canvas.itemcget(view.dashes[0], "state") == "hidden"
+            assert not app.codes_path.exists() and app.code_var.get() == ""
+            app.button.invoke()
+            assert _pump_until_done(root, app)
+            assert view.canvas.coords(view.title) == pos
+            assert view.canvas.itemcget(view.dashes[0], "state") == "normal"
+            assert view.canvas.itemcget(view.title, "text") == "未找到 KeySteam"
+    finally:
+        root.destroy()
+
+
+def test_submit_rejected_keeps_code_but_never_reports_success():
+    root = _make_root()
+    if root is None:
+        return
+
+    def run(args):
+        gui.core.log("[提取] 验证码 = 345678")
+        gui.core.log("[失败] stage=rejected detail=服务端信息")
+        return 6
+
+    try:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gui.core, "run", run):
+            app = gui.VerifyApp(root, Path(d))
+            app.button.invoke()
+            assert _pump_until_done(root, app)
+            assert app.code_var.get() == "345678"
+            assert app.view.canvas.itemcget(app.view.title, "text") == "验证码未通过"
+    finally:
+        root.destroy()

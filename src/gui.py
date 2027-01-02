@@ -1,20 +1,8 @@
 # -*- coding: utf-8 -*-
 """KeySteam 验证码助手 —— 极简 Windows GUI 入口。
 
-界面只有两个控件：一个「获取验证码」按钮、一个居中的验证码标签。
-点击按钮后由后台线程调用原命令行核心入口 ``src.main.run(args)``，
-完整复用定位/启动 KeySteam、读二维码、解析跳板页、登录并取 cookie、
-夸克取码、自动填码和自动提交的全部逻辑；本模块不复制任何核心步骤。
-
-结果获取方式：
-    * 只临时包装 ``src.main.log``（仍会调用原函数），从原流程自己打印的
-      ``[提取] 验证码 = <6 位数字>`` 日志中识别验证码；
-    * 提取成功 → 居中显示验证码，并覆盖写入 exe 同目录的 codes.log，
-      只保留最近一次 ``YYYY-MM-DD HH:MM:SS <验证码>``；
-    * 提取失败 → 显示「未获取到」，完整调试日志追加到 gui_debug.log。
-
-原核心业务逻辑不改；原有模块仅将显式子进程启动统一改走 ``winproc``，
-避免 ``--windowed`` 成品在运行中因内部命令闪出控制台窗口。
+VerifyView 绘制和更新界面。VerifyApp 在后台运行原流程，通过队列向主线程报告
+进度和结果。只有本次明确提取的六位数字可用于显示、复制和写入 codes.log。
 """
 from __future__ import annotations
 
@@ -28,18 +16,22 @@ import time
 import tkinter as tk
 import traceback
 from pathlib import Path
+from tkinter import messagebox
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from src import main as core
+    from src.gui_view import VerifyView
 else:
     from . import main as core
+    from .gui_view import VerifyView
 
 
 BUTTON_TEXT = "获取验证码"
+RETRY_TEXT = "重新获取"
 RUNNING_TEXT = "获取中…"
 NO_CODE_TEXT = "未获取到"
-POLL_MS = 80
+POLL_MS = 40
 ICON_FILE_NAME = "KeySteamAutoVerify.ico"
 # 显式任务栏身份：让 Windows 用本程序的内嵌图标分组，而不是默认的 Python/Tk 图标。
 APP_USER_MODEL_ID = "Downpouryu.KeySteamAutoVerify"
@@ -76,6 +68,8 @@ def configure_windows_app_id(app_id: str = APP_USER_MODEL_ID) -> bool:
         return False
     try:
         import ctypes
+        # 在创建 Tk 窗口前请求系统 DPI，避免冻结版依赖位图拉伸。
+        ctypes.windll.user32.SetProcessDPIAware()
         func = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
         func.argtypes = [ctypes.c_wchar_p]
         func.restype = ctypes.c_long
@@ -147,8 +141,25 @@ def build_core_args() -> argparse.Namespace:
     )
 
 
+# 只将固定提示发给界面，日志中的链接、路径和接口响应均不显示。
+STAGES = (
+    (("[进程]", "[启动]"), 0, "正在连接 KeySteam"),
+    ("[界面]", 0, "正在检查验证窗口"),
+    (("[二维码]", "[解析]"), 1, "正在识别二维码"),
+    ("[夸克] 正在读取", 2, "正在读取夸克分享"),
+    ("[夸克]", 2, "正在下载验证码"),
+    ("[解包]", 2, "正在提取验证码"),
+)
+FAILURE = {
+    2: ("未找到 KeySteam", "请先安装或打开 KeySteam，再重试"),
+    3: ("二维码识别失败", "请在 KeySteam 刷新二维码后重试"),
+    4: ("取码失败", "请检查网络和夸克登录状态后重试"),
+    8: ("连接超时", "请打开 KeySteam 验证窗口后重试"),
+}
+
+
 class VerifyApp:
-    """两控件窗口 + 单后台工作线程；后台线程绝不直接碰 tkinter 控件。"""
+    """单后台工作线程，Tk 控件只在主线程读写。"""
 
     def __init__(self, root: tk.Tk, base_dir: Path | None = None) -> None:
         self.root = root
@@ -159,51 +170,31 @@ class VerifyApp:
         self._events: queue.Queue[tuple[str, object]] = queue.Queue()
         self._running = False
         self._code_seen = False
-        self._current_code = ""
+        self._submit_stage = ""
         self._debug_lock = threading.Lock()
 
         if not apply_window_icon(root, self._debug):
             self._debug("未应用自定义窗口图标，界面继续启动")
 
-        root.title("KeySteam 验证码助手")
-        root.geometry("360x180")
-        root.minsize(320, 160)
-        root.configure(bg="#f4f6f8")
-        root.columnconfigure(0, weight=1)
-        root.rowconfigure(0, weight=0)
-        root.rowconfigure(1, weight=1)
-
         self.code_var = tk.StringVar(master=root, value="")
-        self.button = tk.Button(
-            root,
-            text=BUTTON_TEXT,
-            command=self._on_button,
-            font=("Microsoft YaHei UI", 11),
-            width=16,
-            height=2,
-            relief=tk.FLAT,
-            borderwidth=0,
-            bg="#1f6feb",
-            fg="#ffffff",
-            activebackground="#1558b0",
-            activeforeground="#ffffff",
-            disabledforeground="#dbe6f5",
-            cursor="hand2",
-        )
-        self.button.grid(row=0, column=0, pady=(18, 4), padx=20)
+        self.view = VerifyView(root, resource_path("assets", "shields.png"),
+                               self._on_button, self._copy)
+        self.button = self.view.button
+        self.view.status("准备就绪", "验证码将自动填入 KeySteam 并提交")
+        self.view.actions(BUTTON_TEXT)
+        self._cancelled = False
 
-        self.label = tk.Label(
-            root,
-            textvariable=self.code_var,
-            font=("Microsoft YaHei UI", 26, "bold"),
-            bg="#f4f6f8",
-            fg="#1f2937",
-            height=2,
-            anchor="center",
-        )
-        self.label.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
-
-        self.root.after(POLL_MS, self._drain_events)
+    def _copy(self) -> None:
+        code = self.code_var.get()
+        if self._running or not re.fullmatch(r"[0-9]{6}", code):
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(code)
+        except tk.TclError:
+            self.view.copy_feedback("复制失败", "retry")
+        else:
+            self.view.copy_feedback("已复制", "check")
 
     # ------------------------------------------------------------ 调试日志
     def _debug(self, message: object) -> None:
@@ -224,9 +215,13 @@ class VerifyApp:
             return
         self._running = True
         self._code_seen = False
-        self._current_code = ""
+        self._submit_stage = ""
         self.code_var.set("")
-        self.button.configure(state=tk.DISABLED, text=RUNNING_TEXT)
+        self._cancelled = False
+        self.view.set_digits(loading=True)
+        self.view.progress(0, "正在连接 KeySteam")
+        self.view.actions(RUNNING_TEXT, busy=True)
+        self.root.after(POLL_MS, self._drain_events)
         self._debug("===== 点击「获取验证码」，后台线程启动 =====")
         threading.Thread(target=self._worker, name="ksav-core", daemon=True).start()
 
@@ -250,7 +245,9 @@ class VerifyApp:
         try:
             core.log = tee
             self._debug("核心流程开始：src.main.run(args)")
-            returncode = core.run(build_core_args())
+            args = build_core_args()
+            args.confirm_login = self._confirm_login
+            returncode = core.run(args)
         except BaseException:
             error = traceback.format_exc()
         finally:
@@ -262,13 +259,26 @@ class VerifyApp:
             self._debug(f"核心流程结束：returncode={returncode}")
         self._events.put(("done", {"returncode": returncode, "error": error}))
 
+    def _confirm_login(self, reason: str) -> bool:
+        # 后台线程等待用户选择。只有主线程能调用 Tk。
+        reply = queue.Queue(maxsize=1)
+        self._events.put(("login", (reason, reply)))
+        return reply.get()
+
     def _on_core_log(self, message: object) -> None:
         self._debug(message)
+        # 分享文件名等外部内容也可能包含“验证码=123456”，只接收核心的结果行。
+        if match := re.match(r"\[失败\] stage=(rejected|timeout)\b", str(message)):
+            self._events.put(("submit_stage", match.group(1)))
+            return
+        if not str(message).startswith("[提取] 验证码 = "):
+            for prefix, stage, title in STAGES:
+                if str(message).startswith(prefix):
+                    self._events.put(("stage", (stage, title)))
+                    break
+            return
         code = extract_code_from_log(str(message))
-        if code and not self._code_seen:
-            self._code_seen = True
-            self._current_code = code
-            self._debug(f"识别到验证码：{code}")
+        if code:
             self._events.put(("code", code))
 
     # ------------------------------------------------- 主线程：消费结果事件
@@ -276,19 +286,40 @@ class VerifyApp:
         try:
             while True:
                 kind, payload = self._events.get_nowait()
-                if kind == "code":
+                if kind == "stage" and not self._code_seen:
+                    self.view.progress(*payload)
+                elif kind == "submit_stage":
+                    self._submit_stage = str(payload)
+                elif kind == "code" and not self._code_seen:
                     self._show_code(str(payload))
+                elif kind == "login":
+                    reason, reply = payload
+                    self.view.status("需要登录夸克", "请确认是否打开登录窗口")
+                    accepted = False
+                    try:
+                        accepted = messagebox.askyesno(
+                            "登录夸克网盘",
+                            f"{reason}\n\n是否打开独立浏览器窗口登录？\n"
+                            "登录信息将保存在本机。文件仍由助手直接下载。",
+                            parent=self.root, default=messagebox.NO)
+                    finally:
+                        self._cancelled = not accepted
+                        if accepted:
+                            self.view.status("等待登录", "请在浏览器窗口完成夸克登录")
+                        reply.put(accepted)
                 elif kind == "done":
                     self._finish(payload if isinstance(payload, dict) else {})
         except queue.Empty:
             pass
-        try:
+        if self._running:
             self.root.after(POLL_MS, self._drain_events)
-        except tk.TclError:
-            pass
 
     def _show_code(self, code: str) -> None:
+        self._code_seen = True
         self.code_var.set(code)
+        self.view.progress(3, "正在提交验证码")
+        self.view.actions("提交中…", busy=True)
+        self.view.set_digits(code)
         try:
             record = write_latest_code_record(self.codes_path, code)
             self._debug(f"已写入 codes.log（仅保留最近一次）：{record}")
@@ -297,19 +328,33 @@ class VerifyApp:
 
     def _finish(self, result: dict) -> None:
         self._running = False
-        self.button.configure(state=tk.NORMAL, text=BUTTON_TEXT)
-        if not self._code_seen:
-            self.code_var.set(NO_CODE_TEXT)
-            self._debug("结果：未成功提取验证码，界面显示「未获取到」")
+        rc = result.get("returncode")
+        if self._code_seen:
+            if rc == 0:
+                self.view.status("验证成功", "已自动提交，可以使用 KeySteam 了", 1)
+            elif self._submit_stage == "rejected":
+                self.view.status("验证码未通过", "请重新获取验证码后再试", 2)
+            elif self._submit_stage == "timeout":
+                self.view.status("等待验证超时", "请在 KeySteam 中确认验证结果", 2)
+            else:
+                self.view.status("未能自动验证", "请手动填写下方验证码，或重新获取", 2)
+            self.view.actions(RETRY_TEXT)
+            self.view.copy_feedback()
+            self._debug(f"结果：已提取验证码，提交返回值 {rc}")
+            return
+
+        self.view.set_digits()
+        if rc == 0:
+            self.view.status("无需验证", "KeySteam 已处于可用状态", 1)
+            self.view.actions("重新检查", complete=True, retry=True)
         else:
-            self._debug(
-                "结果：已提取验证码 %s（returncode=%s%s）"
-                % (
-                    self._current_code,
-                    result.get("returncode"),
-                    "，提交阶段未成功" if result.get("returncode") not in (0, None) else "",
-                )
-            )
+            self.code_var.set(NO_CODE_TEXT)
+            title, hint = FAILURE.get(rc, ("获取失败", "请重试，或查看 gui_debug.log 了解详情"))
+            if self._cancelled:
+                title, hint = "已取消登录", "再次获取时可以重新登录夸克"
+            self.view.status(title, hint, 2)
+            self.view.actions(RETRY_TEXT, retry=True)
+            self._debug(f"结果：{title}")
 
 
 def main() -> int:

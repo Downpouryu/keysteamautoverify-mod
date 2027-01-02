@@ -11,13 +11,13 @@
 
 | 项 | 值 |
 |---|---|
-| 仓库 | https://github.com/Linuxoid-cn/KeySteamAutoVerify （public） |
+| 仓库 | https://github.com/Downpouryu/keysteamautoverify-mod |
 | 作者 | Kernix（[@Linuxoid-cn](https://github.com/Linuxoid-cn)） |
 | 许可证 | MIT |
-| 语言 / 运行时 | Python 3.12，Windows x64（依赖 Win32 / UIA / PrintWindow） |
-| 打包 | PyInstaller **onedir**，产物 `dist\KeySteamAutoVerify\` |
-| 当前版本 | **v1.0.4（GUI fork）**：原创图标、静默子进程；基于上游 v1.1.1 行为 |
-| 发布产物 | [Release v1.0.4](https://github.com/Downpouryu/keysteamautoverify-mod/releases/tag/v1.0.4)：`KeySteamAutoVerify.exe` 单文件便携版（87,432,766 字节，SHA-256 见更新日志） |
+| 语言 / 运行时 | Python 3.12 / 3.13，Windows x64（依赖 Win32 / UIA / PrintWindow） |
+| 打包 | PyInstaller 单文件，GUI 和 CLI 分别构建 |
+| 当前版本 | v1.0.5 · 新界面、轻量版与内置夸克下载 |
+| 发布产物 | [Release v1.0.5](https://github.com/Downpouryu/keysteamautoverify-mod/releases/tag/v1.0.5) 包含图形版、命令行版、源码包和 SHA256SUMS.txt |
 | 代码基线 | 见 `git log -1`（v1.1.0 记忆系统提交后以该提交为准） |
 | 目标用户 | 自己 + 少量 Windows 用户；单机、单账号、无需服务端 |
 
@@ -31,13 +31,14 @@ KeySteam 开机弹「KeySteam 验证」窗口，人工流程是：
 
 | 能力 | 入口 | 说明 |
 |---|---|---|
-| 双击即用向导 | 无参数双击 `KeySteamAutoVerify.exe` | 5 步进度提示，失败给自然语言指引 |
+| 图形窗口 | `gui.py` / `gui_view.py` | 四步进度、分格显示、复制、按失败原因重试，已验证时隐藏空码格 |
+| 双击即用向导 | 无参数运行 `KeySteamAutoVerify-cli.exe` | 5 步进度提示，失败给自然语言指引 |
 | 自动定位 KeySteam | `locate.find()` | 配置 → 运行中进程 → **注册表卸载项 / App Paths** → 常见目录 → PATH；命中写回 `config.json` |
 | 没开就自动启动 | `app.ensure_window()` | 已运行直接接管（不重启）；未运行则经 explorer 启动并等界面就绪 |
-| 读二维码 | `qr` + `screencap` | UIA 定位元素 → PrintWindow 抓图 → OpenCV 多轮增强解码 |
+| 读二维码 | `qr` + `screencap` | UIA 定位元素 → PrintWindow 抓图 → Pillow + ZXing-C++ 解码 |
 | 解跳板页 | `resolver` | 复刻页面 BigInt-LCG 工作量证明，无需真手机 |
-| 网盘取码 | `quark` + `code_extract` | 匿名读分享 → 登录态转存到**唯一临时目录** → 下载 → 解包取 6 位 → 立即删目录 |
-| 登录态获取 | `browser_login_cdp` | 独立 profile + CDP，**浏览器跟随系统默认**（`browser_preference`） |
+| 网盘取码 | `download` + `quark` + `code_extract` | 游客直下 → 按需账号直下 → 必要时独立目录转存，普通 ZIP 在内存中读取 |
+| 登录态获取 | `browser_login_cdp` | 仅在确认后使用独立 profile + CDP，**浏览器跟随系统默认**（`browser_preference`） |
 | 自动提交 | `app.fill_and_submit()` | UIA ValuePattern + InvokePattern，轮询弹窗消失判定成功 |
 | 网盘清理 | `--clean-drive` | 删历史残留验证码包，修「每次都要重新转存」的旧账 |
 | 排错工具 | `--probe` / `--qr-only` / `--resolve-only` / `--dry-run` / `--selftest` | 分段验证，不产生副作用 |
@@ -61,9 +62,9 @@ KeySteam 开机弹「KeySteam 验证」窗口，人工流程是：
 | `%TEMP%\ksav\profile` | 临时目录 | — 浏览器登录态（独立 profile，与日常浏览器隔离） |
 | 网盘 `KeySteam验证码/run-*` | 夸克网盘 | — 运行时临时目录，取码后立即删除 |
 
-## 7. 当前进度（2026-12-11）
+## 7. 当前进度（2027-01-02）
 
-**状态：GUI fork v1.0.4 已发布（图标与静默子进程更新）；主流程沿用上游 v1.1.1 / v1.0.3 已验证行为**
+**v1.0.5** 已通过 59 项离线测试。GUI 17.81 MiB，CLI 14.46 MiB。已验证成品启动和本机窗口探测，未做真实网盘下载与提交。下列清单含历史版本验收记录。
 
 已完成并验证：
 
@@ -90,11 +91,12 @@ KeySteam 开机弹「KeySteam 验证」窗口，人工流程是：
 ```powershell
 # 已有打包版：解压后双击 KeySteamAutoVerify.exe（KeySteam 不用先开）
 # 源码运行：
-pip install opencv-python-headless numpy requests websocket-client pillow uiautomation comtypes cryptography
-python -m src.main
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m src.gui
 ```
 
-首次会弹出一个浏览器窗口让你登录夸克（仅一次），`cookies.json` 自动生成在同目录。
+游客下载无需登录。夸克要求认证时，确认后打开独立登录窗口，登录信息默认写到程序同目录的 `cookies.json`。
 
 ## 9. 文档索引
 

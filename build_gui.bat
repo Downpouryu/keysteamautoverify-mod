@@ -6,6 +6,7 @@ cd /d "%~dp0"
 set "PY_CMD="
 set "ICON_FILE=%~dp0assets\KeySteamAutoVerify.ico"
 if defined KSAV_PYTHON set "PY_CMD=%KSAV_PYTHON%"
+if not defined PY_CMD if exist ".venv\Scripts\python.exe" set "PY_CMD=.venv\Scripts\python.exe"
 if not defined PY_CMD (
   python -c "import PyInstaller" >nul 2>nul
   if not errorlevel 1 set "PY_CMD=python"
@@ -24,6 +25,7 @@ echo ============================================
 echo  KeySteam 验证码助手 - GUI 单文件打包
 echo ============================================
 
+%PY_CMD% -c "import zxingcpp, PIL.ImageGrab, requests, websocket" || exit /b 1
 %PY_CMD% -m PyInstaller ^
   --noconfirm ^
   --clean ^
@@ -32,10 +34,13 @@ echo ============================================
   --name KeySteamAutoVerify ^
   --icon "%ICON_FILE%" ^
   --add-data "%ICON_FILE%;assets" ^
-  --collect-all uiautomation ^
-  --collect-all comtypes ^
-  --hidden-import websocket ^
-  --hidden-import cryptography ^
+  --add-data "%~dp0assets\shields.png;assets" ^
+  --copy-metadata zxing-cpp ^
+  --exclude-module cv2 --exclude-module numpy --exclude-module pytesseract ^
+  --exclude-module PIL.AvifImagePlugin --exclude-module PIL._avif ^
+  --exclude-module PIL._imagingft ^
+  --exclude-module uiautomation --exclude-module comtypes ^
+  --exclude-module src.browser_cookie --exclude-module cryptography ^
   --distpath dist ^
   --workpath build\gui ^
   --specpath build\gui ^

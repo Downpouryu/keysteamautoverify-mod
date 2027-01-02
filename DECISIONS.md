@@ -289,3 +289,26 @@
   - 用户把旧 exe 固定到任务栏/快捷方式时，Windows 可能缓存旧图标，需要取消固定、重新固定或重建快捷方式；运行中的新窗口不受该缓存影响。
   - 现有 `--windowed` 不表示“没有任何窗口”：主 GUI、自动启动的 KeySteam、首次登录浏览器仍会显示；未做代码签名，SmartScreen 提示仍可能出现。
 - **验证**：`tests/test_winproc.py` 覆盖标志合并、参数透传、PowerShell 后备顺序与 AST 守卫；`tests/test_packaging.py` 校验 9 档 ICO、PNG 透明圆角、资源路径和构建参数；`tests/test_gui.py` 覆盖图标失败非致命和 AppID 创建顺序。新版 PE 子系统=2、资源含 9 个 RT_ICON/1 组图标；成品窗口类可渲染出新图标。`pythonw` 宿主真实调用 PowerShell 与 `tasklist`，未出现可见控制台窗口。打包后按钮点击未完成自动实测（桌面授权超时），该调用路径由同一 GUI 代码的 Tk 离线测试覆盖。
+
+
+## ADR-016 夸克内置直下与临时转存
+
+- 2027-01-02 采纳。ADR-005 的目录隔离约束继续适用于转存路径，ADR-014 的挑战处理需用户确认。
+- 参考 [YunX-Desktop 04bdd5c](https://github.com/tidain/YunX-Desktop/tree/04bdd5c92fe15a8203612c978e8855e0ac02074e) 的夸克分享接口行为。本仓库独立实现 Python 逻辑，未集成 Kotlin 源码、JVM 或浏览器内核。
+- 优先以隔离会话尝试游客直下。仅在 `QuarkLoginRequired` 时尝试已有账号或请求用户登录。直接下载受限（`DirectUnavailable`）且已登录时允许独立目录转存。网络异常、文件异常与用户取消不触发转存。
+- 登录窗口只访问夸克首页。旧的分享页下载和下载目录轮询已删除。保留副本选项显式触发转存，`--direct-only` 禁止转存。历史清理由 `--clean-drive` 单独执行。
+- 下载检查 HTTPS 和目标域，限制跳转、大小及文件头。ZIP 在内存中处理。游客授权、域名与接口行为需真实分享复核。
+
+## ADR-017 缩小 Windows 单文件体积
+
+- 2027-01-02 采纳。使用 Python 3.13 与 PyInstaller 6.22.3 重建原版，OpenCV 主库和 FFmpeg 在单文件中合计约 45 MiB。
+- 用轻量依赖 `zxing-cpp` 和现有 Pillow 解码，复用窗口截图。发行包使用既有 PowerShell UIA 后端，排除原生 COM 后端、旧登录库和 AVIF 编解码器。ZXing-C++ 的 Apache-2.0 许可随包携带。
+- 本分支沿用 GUI 单文件，CLI 单独命名。本机离线验证见 CHANGELOG，解码覆盖小图、旋转、反色、低对比度和屏幕兜底。
+
+
+## ADR-018 取码窗口与后台任务分离
+
+- 2027-01-02 采纳。窗口需简洁并能反馈进度，继续使用 Tk、ttk 和已有的 Pillow。
+- `VerifyApp` 将原有核心输出映射为固定提示，按顺序在主线程处理。成功但没有提取事件时显示「无需验证」。只有本次明确提取的六位码可以复制。
+- `VerifyView` 使用 408 × 374 的逻辑尺寸，根据启动时的系统 DPI 缩放。插图由 `tools/make_shields.py` 离线生成，随程序打包。等待和数字出现时只改变六个对象的位置与颜色，空闲时停止动画和轮询。
+- GUI 文本由系统字体绘制，构建时排除 Pillow 的 FreeType 扩展。新界面较上一版增加约 0.38 MiB。

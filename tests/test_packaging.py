@@ -126,3 +126,12 @@ def test_build_script_keeps_windowed_mode_and_embeds_icon():
     assert '--noconsole' not in text  # 用更明确的 --windowed 即可，不重复参数
     assert '%PY_CMD% -m PyInstaller' in text
     assert 'py -3.13 -c "import PyInstaller"' in text
+
+
+def test_gui_shield_art_is_packaged_at_double_resolution():
+    from PIL import Image
+    with Image.open(ROOT / "assets" / "shields.png") as sheet:
+        assert sheet.size == (816, 864)
+        sheet.verify()
+    batch = (ROOT / "build_gui.bat").read_text(encoding="utf-8")
+    assert '--add-data "%~dp0assets\\shields.png;assets"' in batch

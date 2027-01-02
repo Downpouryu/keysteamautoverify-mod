@@ -1,13 +1,15 @@
 # 极简 GUI 与单文件 exe
 
-> 面向使用者的交付说明：把原命令行工具增加一个只有两个控件的 Windows GUI 入口，并打包成单文件 exe。
-> 初版没有改原有 `src/`；2027-01-01 起为更换图标、隐藏内部子进程控制台，统一调整了子进程调用入口（见第 8 节）。
-> **原 CLI 的参数/行为与 `build.bat` 保持不变。**
+首页保留一个操作。下图是 125% 缩放下的待机、下载、成功和重试界面，使用离线模拟数据。
+
+![取码助手窗口预览](assets/gui-preview.png)
 
 ## 1. 文件与改动范围
 
 | 文件 | 类型 | 用途 |
 |---|---|---|
+| `src/gui_view.py` | 新增 | Tk 画布、ttk 按钮、DPI 缩放及动画 |
+| `assets/shields.png` | 新增 | `tools/make_shields.py` 生成的三幅双倍分辨率插图 |
 | `src/gui.py` | 新增（初版）/ 后续更新 | tkinter GUI 入口、后台线程调度、`codes.log` / `gui_debug.log`；加载图标、设置 AppUserModelID |
 | `assets/KeySteamAutoVerify.ico`、`.png` | 新增 | 9 档多尺寸应用图标与 256px RGBA 预览 |
 | `tools/make_icon.py` | 新增 | 图标确定性生成/校验脚本（仅构建机用 Pillow） |
@@ -18,23 +20,21 @@
 | `src/app.py` `locate.py` `uia_ps.py` `code_extract.py` `browser_login*.py` `browser_cookie.py` | 后续更新 | 只把显式 `subprocess.run/Popen` 改用 `winproc`；业务参数、超时、重试/回退保持不变 |
 | `GUI.md` 及项目记忆文档 | 更新 | 记录构建、验收、ADR-015 与实测结果 |
 
-初版交付时原有 `src/`、`build.bat` 均未改；当前版本上述改动仅服务于图标和静默子进程，旧 `build.bat` 仍保持原样。
+当前版本通过 `src/download.py` 管理游客直下、按需登录与转存兜底。
 
-## 2. 实现方式（为什么不算重写）
+## 2. 窗口与后台任务
 
-- 原命令行有参数时实际执行的核心入口是 `src.main.run(args)`（`src/main.py` 第 115 行）。
-  它串起：定位/启动或接管 KeySteam → 读二维码 → 解析跳板页 → 检查/导出/登录夸克 cookie
-  → 转存下载并取码 → 自动填码 → 自动提交。
+- 原命令行有参数时实际执行的核心入口是 `src.main.run(args)`。
+  它串起：定位/启动或接管 KeySteam → 读二维码 → 解析跳板页 → 内置夸克下载
+  → 内存读取 ZIP → 自动填码 → 自动提交。
 - GUI 后台线程**只调用** `src.main.run(args)`，参数取原 CLI 默认值：`dry_run=False`、`manual=False`、`login=False`、`clean_drive=False`、`code=""` 等，
   因此仍然是完整的「取码 + 自动输入 + 自动提交」流程，不是只取码的演示。
 - 不调用 `wizard.run_wizard()`：它是面向控制台的无参数交互向导，内部有 `input()` 等回车和打印横幅，在 `--windowed` 下没有控制台会阻塞。
 - 没有复制任何二维码识别、PoW、cookie、网盘、解包、填表或提交代码。
 - 验证码结果来自原流程自己的日志：`main.run()` 在成功调用 `code_extract.pick_code()` 后固定打印
-  `[提取] 验证码 = <code>`。GUI 仅在运行时临时包装 `src.main.log`（先记录再调用原函数，结束后恢复），不修改 `main.py`。
-- 点击按钮后启动一个 `daemon` 工作线程；Tk 控件只由主线程更新，后台线程通过 `queue.Queue` 投递结果，主线程每 80 ms 轮询。
-  运行期间按钮禁用并显示「获取中…」，结束后恢复为「获取验证码」。
-- 界面只有两个可见控件：`tk.Button`（获取验证码）和居中的 `tk.Label`（本次验证码）。没有菜单、设置、日志面板或状态栏。
-  仅使用 Python 标准库 `tkinter`，没有新增第三方 GUI 依赖。
+  `[提取] 验证码 = <code>`。GUI 仅在运行时临时包装 `src.main.log`（先记录再调用原函数，结束后恢复）。
+- 后台线程将状态发往队列。主线程在任务期间每 40 ms 处理一次队列，结束后停止轮询。等待时六个短横线依次起伏，取码后数字依次显现。
+- 获取到验证码后，点击数字或「复制验证码」、按 Ctrl+C 均可复制。重试会清空本次显示。只有用户主动复制时才会写入剪贴板。
 
 ## 3. 验证码规则与日志
 
@@ -62,9 +62,9 @@
 | `codes.log` | 每次成功提取验证码后**覆盖写入，仅保留最近一次** | 文件始终只有一行：`YYYY-MM-DD HH:MM:SS 123456`（本地时间 + 空格 + 验证码） |
 | `gui_debug.log` | 每次点击后追加运行头、原核心流程日志、结束码；提取失败或异常时同样完整记录 | 每行带本地时间；包含原始失败原因、returncode，异常时包含完整 traceback |
 
-- 取码成功但后续提交被拒/超时（返回码非 0）时，验证码**仍会显示并写入 `codes.log`**；失败阶段只体现在 `gui_debug.log`。
-- 没有提取到验证码（未找到 KeySteam、二维码失败、cookie/网盘失败、解包里没有 6 位码、异常等）时，标签显示 **「未获取到」**，不改写 `codes.log`（之前最近一次的记录保留），原因写入 `gui_debug.log`。
-- 若 KeySteam 票据仍有效、没有验证弹窗，属于「本次没有提取动作」，同样显示「未获取到」。
+- 提交被拒或超时时保留本次数字，并提示重新获取或确认提交结果。
+- 未能获取时按失败阶段显示操作建议，不改写已有 `codes.log`。
+- 验证仍有效时显示「无需验证」，隐藏空码格，可点击「重新检查」。
 - 写 `codes.log` 失败（例如 exe 放在只读目录）不会让界面卡死，验证码仍显示，错误记入 `gui_debug.log`；建议把 exe 放在有写权限的目录。
 
 ## 4. 构建环境与打包命令
@@ -72,39 +72,22 @@
 ### 4.1 构建机准备（只有制作 exe 的人需要）
 
 - Windows x64，Python 3.12 x64（项目约定；3.13 x64 实测也可打包运行），可用的 pip；
-- 安装项目原有依赖与 PyInstaller：
+- 在项目根目录创建虚拟环境并构建。
 
 ```powershell
-python -m pip install opencv-python-headless numpy requests websocket-client pillow `
-    uiautomation comtypes cryptography pyinstaller
-```
-
-### 4.2 方式 A：一键脚本
-
-```powershell
-cd KeySteamAutoVerify
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\build_gui.bat
 ```
 
-脚本先尝试默认 `python` 能否 `import PyInstaller`，不能则回退到 `py -3.13`；也可用环境变量 `KSAV_PYTHON` 指定解释器。
-当前构建机的默认 `python` 是 3.15 且未装 PyInstaller，实际用的是 `py -3.13`（PyInstaller 6.22.3）。
+### 4.2 解释器
 
-### 4.3 方式 B：直接在 PowerShell 执行 PyInstaller
+优先使用 `KSAV_PYTHON`，否则依次查找项目虚拟环境、默认 Python 和 `py -3.13`。
 
-```powershell
-cd KeySteamAutoVerify
-$icon = (Resolve-Path .\assets\KeySteamAutoVerify.ico).Path
-py -3.13 -m PyInstaller --noconfirm --clean --onefile --windowed `
-  --name KeySteamAutoVerify `
-  --icon "$icon" --add-data "$icon;assets" `
-  --collect-all uiautomation --collect-all comtypes `
-  --hidden-import websocket --hidden-import cryptography `
-  --distpath dist --workpath build\gui --specpath build\gui `
-  src\gui.py
-```
+### 4.3 打包设置
 
-要点：`--onefile` 单文件；`--windowed` 让主程序自身不创建控制台黑框，内部控制台子进程由 `src/winproc.py` 的 `CREATE_NO_WINDOW` 隐藏；`--icon` 写入文件图标，`--add-data` 让运行中的窗口也能读到 ICO。因为 `--specpath build\gui`，图标源路径必须用绝对路径（脚本用 `%~dp0assets\...`），否则 PyInstaller 会到 `build\gui\assets` 找；`--collect-all uiautomation --collect-all comtypes` 收集 UIA / comtypes 子模块与数据；
-`websocket`、`cryptography`、`cv2`、`numpy`、`PIL`、`requests` 由静态导入与 PyInstaller 钩子打入同一个 exe。Tcl/Tk 随 tkinter 自动打包。
+以 `build_gui.bat` 为准。GUI 使用 `--onefile --windowed`，保留 ICO、shields.png 和 Tcl/Tk，随包携带 ZXing-C++ 许可。
+发行包使用 PowerShell UIA，排除 OpenCV、NumPy、原生 COM 和旧登录库。
 
 ### 4.4 产物位置
 
@@ -114,7 +97,7 @@ KeySteamAutoVerify\dist\KeySteamAutoVerify.exe
 
 - `dist` 下只有这一个 exe 需要分发；`build\gui` 是中间目录，不必发给用户。
 - 使用者电脑**不需要安装 Python、pip、PyInstaller 或任何依赖包**。
-- 这是按本次要求特意使用 `--onefile --windowed`（项目原有 ADR-009 曾为旧 CLI 选择 onedir）；旧 `build.bat` 未改，依然可用。
+- CLI 可单独执行 `build.bat` 构建，文件名为 `KeySteamAutoVerify-cli.exe`。
   单文件每次启动会先解压到 `%TEMP%\_MEI...`，冷启动多等几秒属正常；原代码的 PowerShell UIA 后端仍然生效。
 
 ## 5. 验收步骤
@@ -122,29 +105,29 @@ KeySteamAutoVerify\dist\KeySteamAutoVerify.exe
 ### 5.1 构建机自动检查
 
 ```powershell
-py -3.13 tools/make_icon.py --check       # 校验 ICO/PNG 与生成器输出一致
-py -3.13 -m compileall -q src tests tools
-py -3.13 tests/run_all.py gui              # 只跑 GUI 离线测试
-py -3.13 tests/run_all.py                  # 全部离线回归（当前 38 项）
+.\.venv\Scripts\python.exe tools/make_icon.py --check       # 校验 ICO/PNG 与生成器输出一致
+.\.venv\Scripts\python.exe -m compileall -q src tests tools
+.\.venv\Scripts\python.exe tests/run_all.py gui              # 只跑 GUI 离线测试
+.\.venv\Scripts\python.exe tests/run_all.py                  # 全部离线回归
 ```
 
 ### 5.2 成品验收（在未安装 Python 的 Windows x64 机器上）
 
 1. 只复制 `dist\KeySteamAutoVerify.exe` 到一个可写目录（新目录/新文件名可避免资源管理器缓存旧图标），双击运行；不应出现黑色控制台窗口。exe 文件、标题栏和任务栏应显示「蓝底白钥匙 + 青绿色对勾」图标。
-2. 窗口标题为「KeySteam 验证码助手」，界面里只看到一个「获取验证码」按钮与下方居中的验证码标签，没有菜单/设置/日志面板。
+2. 首页显示蓝色盾牌、准备就绪、六个空位和「获取验证码」。
 3. 点击「获取验证码」：按钮立即禁用并变成「获取中…」，窗口仍可拖动、最小化，不出现「未响应」；整个过程中不应有任何命令行黑框闪现（查进程的 `tasklist`、UIA 的 PowerShell、清理的 `taskkill` 等均已隐藏）。
-4. 首次使用且没有 `cookies.json` 时，按原流程弹出独立浏览器窗口要求登录夸克；登录完成后窗口自动关闭并继续。
+4. 游客可下载时不打开浏览器。夸克要求登录且本地凭据不可用时，应先询问，再打开独立登录窗口。取消后程序应结束本次操作。
 5. 等流程结束：成功取到码时标签居中显示 6 位验证码；原流程自动把它填入 KeySteam 并点击「验证」。
 6. 检查 exe 同目录生成 `codes.log`，内容是一行 `年-月-日 时:分:秒 六位验证码`；再次成功取码后仍只有一行，内容更新为最近一次的验证码。
 7. 检查 exe 同目录 `gui_debug.log`，应包含本次完整过程日志（`[提取] 验证码 = ...`、`returncode=...`）。
-8. 失败路径：关闭/不安装 KeySteam，或断网，再点一次按钮；结束后按钮恢复可点，标签显示「未获取到」，`codes.log` 不被改写（之前最近一次的记录保留），`gui_debug.log` 记录具体失败原因。
+8. 失败后显示对应原因，可点击「重新获取」。没有新码时应保留上一次的日志。
 9. 首次运行后 exe 同目录可能生成 `config.json`、`cookies.json`（含登录凭据，不要分享）；移动 exe 时这四个文件可按需一起带走。
 
 ### 5.3 使用者运行条件
 
 - Windows 10/11 x64、正常桌面会话（不能是服务/受限无桌面环境）；系统自带 Windows PowerShell 5.1 与 .NET UIAutomation；
 - 能联网，已安装 KeySteam（原项目会自动定位/启动；绿色版可在同目录 `config.json` 里写 `keysteam_exe`）；
-- 首次登录夸克需要系统里有 Chromium 系浏览器（Edge/Chrome 等，原项目逻辑）；
+- 仅在登录夸克时需要系统里有 Chromium 系浏览器（Edge/Chrome 等，原项目逻辑）；
 - exe 未做代码签名，首次双击可能遇到 SmartScreen「更多信息 → 仍要运行」；这是未签名程序的正常提示。
 
 ## 6. 关键代码位置
@@ -156,7 +139,7 @@ py -3.13 tests/run_all.py                  # 全部离线回归（当前 38 项�
 | 覆盖写入 codes.log（仅保留最近一次） | `src/gui.py` → `write_latest_code_record()` / `_show_code()` |
 | 后台线程与 UI 队列 | `src/gui.py` → `_on_button()` / `_worker()` / `_drain_events()` |
 | 打包参数 | `build_gui.bat` 或本文 4.3 |
-| 离线测试 | `tests/test_gui.py`（6 项：日志识别、只保留最近一次的日志格式、入口参数、成功线程显示、失败显示、异常恢复） |
+| 离线测试 | `tests/test_gui.py` 覆盖主线程更新、复制、重试、无需验证和提交失败 |
 | 图标生成/预览 | `tools/make_icon.py` → `assets/KeySteamAutoVerify.ico`、`.png` |
 | 文件图标与窗口图标 | `build_gui.bat` 的 `--icon` / `--add-data` → `gui.apply_window_icon()` / `configure_windows_app_id()` |
 | 隐藏子进程 | `src/winproc.py` → 所有显式 `run_no_window()` / `popen_no_window()` 调用点 |
@@ -184,8 +167,8 @@ py -3.13 tests/run_all.py                  # 全部离线回归（当前 38 项�
 ## 8. v1.0.4 图标与静默子进程更新实测（2027-01-01）
 
 - **构建环境**：Windows x64、`py -3.13`（Python 3.13.14、PyInstaller 6.22.3、Pillow 13.0.0）。默认 `python` 为 3.15 且没有 PyInstaller，脚本按设计回退到 `py -3.13` 并成功返回 0。
-- **图标**：`py -3.13 tools/make_icon.py --check` 通过。ICO 为 51,353 字节，含 16/20/24/32/40/48/64/128/256 共 9 档 32 位帧；PNG 预览为 256×256 RGBA、23,434 字节，圆角外透明。
-- **离线测试**：`py -3.13 -m compileall -q src tests tools` 通过；`py -3.13 tests/run_all.py` **38/38 通过**（原 24 + 新 14）。
+- **图标**：`.\.venv\Scripts\python.exe tools/make_icon.py --check` 通过。ICO 为 51,353 字节，含 16/20/24/32/40/48/64/128/256 共 9 档 32 位帧；PNG 预览为 256×256 RGBA、23,434 字节，圆角外透明。
+- **离线测试**：`.\.venv\Scripts\python.exe -m compileall -q src tests tools` 通过；`.\.venv\Scripts\python.exe tests/run_all.py` **38/38 通过**（原 24 + 新 14）。
 - **新版成品**：`dist\KeySteamAutoVerify.exe` 为 **87,432,766 字节**，SHA-256 `10c342451a2432cd458777612edc0abf143e9c874856a4285b40c12d2583b1f6`（旧版为 87,386,309 字节，勿混用旧哈希）。
 - **PE / 归档**：`pefile` 读到子系统 `IMAGE_SUBSYSTEM_WINDOWS_GUI`（值 2）；资源目录有 9 个 `RT_ICON`、1 个 `RT_GROUP_ICON`；PyInstaller 归档的 `assets\KeySteamAutoVerify.ico` 与仓库资产字节一致，`src.winproc` 在打包 PYZ 中。
 - **成品冒烟**：把新 exe 单独复制到全新目录运行；窗口标题为「KeySteam 验证码助手」，客户区 360×180。程序化读取运行窗口的类图标并渲染，结果与新版蓝底白钥匙/绿色对勾一致（同时提取的 exe 大图标也是新版）；启动到关闭期间未出现新的可见控制台窗口。
